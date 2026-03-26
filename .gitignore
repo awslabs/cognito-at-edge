@@ -5,8 +5,14 @@ node_modules/
 dist/
 coverage/
 cdk.out/
+playwright-report/
+test-results/
+test-results.json
 .eslintcache
 *.tgz
+
+# Integration test generated files
+integration-tests/test-environment.json
 
 # Editor settings
 .vscode/
