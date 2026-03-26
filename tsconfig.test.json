@@ -8,6 +8,7 @@
 		"integration-tests/**/*",
 		"__tests__/**/*",
 		"jest.config.ts",
+		"playwright.config.ts",
 		"eslint.config.mts"
 	]
 }
