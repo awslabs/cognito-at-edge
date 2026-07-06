@@ -7,7 +7,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig([
-	globalIgnores(['dist/', 'coverage/', 'CognitoAtEdgeTests/']),
+	globalIgnores(['cdk.out/', 'dist/', 'coverage/', 'node_modules/']),
 	js.configs.recommended,
 	{
 		files: ['**/*.{js,mjs,cjs,ts,mts,cts}'],
@@ -75,6 +75,43 @@ export default defineConfig([
 			'@typescript-eslint/restrict-template-expressions': [
 				'error',
 				{ allowNumber: true },
+			],
+		},
+	},
+	// Integration tests use the built artifact in dist/, the same compiled code
+	// that consumers of this package install. Importing from src/ would bypass
+	// the build step and miss bugs introduced by tsconfig, bundling...
+	{
+		files: ['integration-tests/**/*.ts'],
+		rules: {
+			'no-restricted-imports': [
+				'error',
+				{
+					patterns: [
+						{
+							group: ['../../../src/*', '../../../src'],
+							message: 'Integration tests must import from dist/, not src/.',
+						},
+					],
+				},
+			],
+		},
+	},
+	// Everything else (unit tests, source) imports from src/ for live types and
+	// edits without a build step.
+	{
+		ignores: ['integration-tests/**'],
+		rules: {
+			'no-restricted-imports': [
+				'error',
+				{
+					patterns: [
+						{
+							group: ['../dist/*', '../dist', './dist/*', './dist'],
+							message: 'Source code should import from src/, not dist/.',
+						},
+					],
+				},
 			],
 		},
 	},

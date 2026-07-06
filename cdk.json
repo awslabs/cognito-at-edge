@@ -1,0 +1,7 @@
+{
+	"app": "npx ts-node integration-tests/cdk/bin/cdk.ts",
+	"context": {
+		"@aws-cdk/core:newStyleStackSynthesis": true,
+		"@aws-cdk/aws-cloudfront:defaultSecurityPolicyTLSv1.2_2021": true
+	}
+}
