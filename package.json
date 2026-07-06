@@ -17,7 +17,13 @@
 		"build": "tsc",
 		"lint": "eslint --cache .",
 		"test": "jest --coverage",
-		"deploy:test": "cdk deploy --all",
+		"test:integration": "playwright test",
+		"test:integration:setup": "playwright install chromium && node --experimental-strip-types integration-tests/scripts/create-test-users.ts",
+		"test:integration:teardown": "node --experimental-strip-types integration-tests/scripts/delete-test-users.ts",
+		"test:integration:headed": "playwright test --headed",
+		"test:integration:ui": "playwright test --ui",
+		"deploy:test": "cdk deploy CognitoAtEdgeTest-BasicAuth CognitoAtEdgeTest-ClientSecret --require-approval never",
+		"deploy:test:lambda": "node --experimental-strip-types integration-tests/scripts/deploy-lambda.ts",
 		"destroy:test": "cdk destroy --all",
 		"prepare": "husky"
 	},
@@ -27,6 +33,10 @@
 		"pino": "^9.12.0"
 	},
 	"devDependencies": {
+		"@aws-sdk/client-cloudformation": "^3.988.0",
+		"@aws-sdk/client-cloudfront": "^3.988.0",
+		"@aws-sdk/client-cognito-identity-provider": "^3.988.0",
+		"@aws-sdk/client-lambda": "^3.988.0",
 		"@aws-sdk/client-ssm": "^3.988.0",
 		"@eslint/js": "^9.39.2",
 		"@playwright/test": "^1.58.2",
