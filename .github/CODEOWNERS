@@ -1,0 +1,14 @@
+# Any change to these paths requires review from the maintainers team.
+# See https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners.
+
+# CI workflows and workflow-adjacent config
+/.github/                               @awslabs/aws-sa-innovation-labs
+
+# Integration test infrastructure and scripts. Changes here run against AWS
+# with the CI role attached, so they need maintainer review.
+/integration-tests/                     @awslabs/aws-sa-innovation-labs
+
+# npm lifecycle entry points. A malicious pre/post-install script here would
+# execute under the CI role during `npm ci`.
+/package.json                           @awslabs/aws-sa-innovation-labs
+/package-lock.json                      @awslabs/aws-sa-innovation-labs
