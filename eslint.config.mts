@@ -6,7 +6,14 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig([
-	globalIgnores(['cdk.out/', 'dist/', 'coverage/', 'node_modules/']),
+	globalIgnores([
+		'cdk.out/',
+		'cloudfront-functions/test-stack/cdk.out/',
+		'dist/',
+		'coverage/',
+		'node_modules/',
+		'cloudfront-functions/test-stack/node_modules/',
+	]),
 	js.configs.recommended,
 	{
 		files: ['**/*.{js,mjs,cjs,ts,mts,cts}'],
