@@ -49,14 +49,15 @@ export default defineConfig({
 
 	// Shared settings for all the projects below
 	use: {
-		// Collect trace when retrying the failed test
-		trace: 'retain-on-failure',
+		// Traces and videos record form input and network traffic, including the
+		// temporary test password and Cognito tokens. CI uploads the report as a
+		// downloadable artifact, so keep them local-only.
+		trace: process.env.CI ? 'off' : 'retain-on-failure',
 
 		// Screenshot on failure
 		screenshot: 'only-on-failure',
 
-		// Video on failure
-		video: 'retain-on-failure',
+		video: process.env.CI ? 'off' : 'retain-on-failure',
 	},
 
 	// Configure projects for major browsers

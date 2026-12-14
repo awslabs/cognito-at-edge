@@ -4,6 +4,8 @@
  * This script replaces `cdk deploy` for CI, requiring only:
  *   - lambda:UpdateFunctionCode
  *   - lambda:PublishVersion
+ *   - lambda:GetFunction (update waiter, and CloudFront association)
+ *   - lambda:EnableReplication*, lambda:DisableReplication* (CloudFront association)
  *   - cloudformation:DescribeStacks
  *   - cloudfront:GetDistribution
  *   - cloudfront:GetDistributionConfig
