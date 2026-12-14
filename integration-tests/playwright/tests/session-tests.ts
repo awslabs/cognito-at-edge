@@ -5,6 +5,7 @@
  * `describeSessionTests()` so these run against its own distribution.
  */
 import { test, expect } from '../fixtures';
+import { SCENARIOS } from '../../scenarios';
 import { getAuthCookies } from '../utils/cookie-helpers';
 import {
 	corruptIdToken,
@@ -85,7 +86,17 @@ export function describeSessionTests(): void {
 			page,
 			infrastructure,
 			testUser,
-		}) => {
+		}, testInfo) => {
+			// Known bug: the classic hosted UI decodes `state` in the callback,
+			// so the `&` in the original query string splits it and only `?x=1`
+			// comes back. Managed login returns `state` unchanged.
+			// https://github.com/awslabs/cognito-at-edge/issues/162. Remove the
+			// lines below once that issue is fixed.
+			const scenario = SCENARIOS.find(
+				(s) => s.testScenario === testInfo.project.name,
+			);
+			test.fail(!scenario?.managedLogin);
+
 			await loginAt(page, infrastructure, testUser, '/index.html?x=1&y=two');
 
 			const url = new URL(page.url());

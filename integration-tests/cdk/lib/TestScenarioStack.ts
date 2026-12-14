@@ -9,7 +9,11 @@ import {
 	LambdaEdgeEventType,
 } from 'aws-cdk-lib/aws-cloudfront';
 import { S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
-import { UserPool } from 'aws-cdk-lib/aws-cognito';
+import {
+	CfnManagedLoginBranding,
+	ManagedLoginVersion,
+	UserPool,
+} from 'aws-cdk-lib/aws-cognito';
 import { Bucket } from 'aws-cdk-lib/aws-s3';
 import { BucketDeployment, Source } from 'aws-cdk-lib/aws-s3-deployment';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
@@ -47,6 +51,12 @@ export interface TestScenarioProps {
 
 	/** Test scenario identifier (e.g., 'basic-auth', 'client-secret') */
 	testScenario: string;
+
+	/**
+	 * Use Cognito's managed login for the user pool domain instead of the
+	 * classic hosted UI (the default).
+	 */
+	managedLogin?: boolean;
 
 	/** Authenticator configuration (stack-derived fields are set automatically) */
 	authenticatorParams: Omit<AuthenticatorParams, DerivedAuthenticatorParams>;
@@ -96,6 +106,11 @@ export class TestScenarioStack extends cdk.Stack {
 
 		const cognitoUserDomain = cognitoUserPool.addDomain('UserPoolDomain', {
 			cognitoDomain: { domainPrefix },
+			// Left unset for the classic hosted UI, so existing stacks' domains
+			// see no property change.
+			...(config.managedLogin && {
+				managedLoginVersion: ManagedLoginVersion.NEWER_MANAGED_LOGIN,
+			}),
 		});
 
 		const authHandler = new NodejsFunction(this, 'AuthLambda', {
@@ -144,6 +159,16 @@ export class TestScenarioStack extends cdk.Stack {
 				},
 			},
 		);
+
+		// Managed login shows no login page for an app client until it has a
+		// branding style. Cognito's default style is enough for the tests.
+		if (config.managedLogin) {
+			new CfnManagedLoginBranding(this, 'ManagedLoginBranding', {
+				userPoolId: cognitoUserPool.userPoolId,
+				clientId: cognitoUserPoolClient.userPoolClientId,
+				useCognitoProvidedValues: true,
+			});
+		}
 
 		// SSM Parameter Store for Lambda@Edge config
 		// Lambda@Edge doesn't support environment variables, so we store

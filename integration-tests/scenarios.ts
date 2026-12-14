@@ -35,4 +35,19 @@ export const SCENARIOS: TestScenarioProps[] = [
 			},
 		},
 	},
+	{
+		// Same settings as basic-auth, but the user pool domain uses Cognito's
+		// managed login instead of the classic hosted UI, to check whether the
+		// two return the `state` parameter the same way (see the deep-link test).
+		stackName: 'CognitoAtEdgeTest-ManagedLogin',
+		testScenario: 'managed-login',
+		generateAppClientSecret: false,
+		managedLogin: true,
+		authenticatorParams: {
+			logoutConfiguration: {
+				logoutUri: '/logout',
+				logoutRedirectUri: '/',
+			},
+		},
+	},
 ];
