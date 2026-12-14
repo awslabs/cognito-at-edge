@@ -1,12 +1,14 @@
 /**
  * Integration test: Basic Authentication Flow
  *
- * Tests the default cognito-at-edge configuration (no client secret).
+ * Tests the default cognito-at-edge configuration (no client secret), plus a
+ * logoutConfiguration for the logout tests in session-tests.ts.
  * Verifies: unauthenticated redirect → Cognito login → authenticated access → cookies set.
  */
 import { test, expect } from '../fixtures';
 import { CognitoLoginPage } from '../pages/cognito-login-page';
 import { getAuthCookies } from '../utils/cookie-helpers';
+import { describeSessionTests } from './session-tests';
 
 test.describe('Basic Authentication Flow', () => {
 	test('unauthenticated user is redirected to Cognito login', async ({
@@ -92,3 +94,5 @@ test.describe('Basic Authentication Flow', () => {
 		);
 	});
 });
+
+describeSessionTests();

@@ -13,7 +13,13 @@ export const SCENARIOS: TestScenarioProps[] = [
 		stackName: 'CognitoAtEdgeTest-BasicAuth',
 		testScenario: 'basic-auth',
 		generateAppClientSecret: false,
-		authenticatorParams: {},
+		authenticatorParams: {
+			// Only changes requests to logoutUri; the rest stays the default.
+			logoutConfiguration: {
+				logoutUri: '/logout',
+				logoutRedirectUri: '/',
+			},
+		},
 	},
 	{
 		stackName: 'CognitoAtEdgeTest-ClientSecret',

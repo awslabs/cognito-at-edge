@@ -2,12 +2,13 @@
  * Integration test: Authentication with Client Secret
  *
  * Tests cognito-at-edge with generateAppClientSecret=true, custom cookie settings,
- * parseAuthPath, and logout configuration.
+ * and parseAuthPath. Logout and session tests are in session-tests.ts.
  * Verifies the same auth flow works when a client secret is involved.
  */
 import { test, expect } from '../fixtures';
 import { CognitoLoginPage } from '../pages/cognito-login-page';
 import { getAuthCookies } from '../utils/cookie-helpers';
+import { describeSessionTests } from './session-tests';
 
 test.describe('Client Secret Authentication Flow', () => {
 	test('unauthenticated user is redirected to Cognito login', async ({
@@ -110,3 +111,5 @@ test.describe('Client Secret Authentication Flow', () => {
 		);
 	});
 });
+
+describeSessionTests();
