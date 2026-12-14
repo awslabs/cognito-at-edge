@@ -16,5 +16,7 @@ integration-tests/test-environment.json
 
 # Editor settings
 .vscode/
+.claude/
+.kiro/
 
 .DS_Store
