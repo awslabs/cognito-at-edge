@@ -16,8 +16,9 @@ Current:
 
 - **basic-auth**: authentication flow without an app client secret, with default settings apart from a logout configuration
 - **client-secret**: authentication flow with an app client secret, `disableCookieDomain`, a custom `cookiePath`, a `parseAuthPath` of `/oauth2/idpresponse`, and a logout configuration
+- **managed-login**: the same settings as basic-auth, with the user pool domain on Cognito's managed login instead of the classic hosted UI
 
-Both scenarios also test refreshing the session when the id token is invalid and returning to a deep link (path and query string) after login, and that logout clears the cookies and revokes the refresh token (`playwright/tests/session-tests.ts`). Logout runs in both because revoking the refresh token takes a different request with and without an app client secret.
+Every scenario also tests refreshing the session when the id token is invalid and returning to a deep link (path and query string) after login, and that logout clears the cookies and revokes the refresh token (`playwright/tests/session-tests.ts`). Logout is tested with and without an app client secret, because revoking the refresh token takes a different request in each case.
 
 Planned:
 
