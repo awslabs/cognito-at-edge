@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import * as cdk from 'aws-cdk-lib';
+import { CiRoleStack } from '../lib/CiRoleStack';
+import { TEST_ENV } from '../lib/environment';
 import { TestScenarioProps, TestScenarioStack } from '../lib/TestScenarioStack';
 
 const app = new cdk.App();
@@ -29,6 +31,16 @@ const configs: TestScenarioProps[] = [
 ];
 
 // Create all test stacks
-configs.forEach((config) => {
-	new TestScenarioStack(app, config.stackName, config);
+const testStacks = configs.map(
+	(config) => new TestScenarioStack(app, config.stackName, config),
+);
+
+// GitHub Actions OIDC role (see README "One-Time Setup"). Same environment as
+// the test stacks, so that CDK can resolve the weak references to them.
+new CiRoleStack(app, 'CognitoAtEdge-CiRole', {
+	env: TEST_ENV,
+	githubOrg: 'awslabs',
+	githubRepo: 'cognito-at-edge',
+	githubEnvironment: 'integration-tests',
+	edgeFunctions: testStacks.map((stack) => stack.edgeFunction),
 });

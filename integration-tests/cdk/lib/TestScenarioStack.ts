@@ -13,11 +13,12 @@ import { UserPool } from 'aws-cdk-lib/aws-cognito';
 import { Bucket } from 'aws-cdk-lib/aws-s3';
 import { BucketDeployment, Source } from 'aws-cdk-lib/aws-s3-deployment';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
-import { Runtime } from 'aws-cdk-lib/aws-lambda';
+import { IFunction, Runtime } from 'aws-cdk-lib/aws-lambda';
 import { CfnOutput } from 'aws-cdk-lib';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
+import { TEST_ENV } from './environment';
 import { AuthenticatorParams } from '../../../dist';
 
 /** AuthenticatorParams fields derived from CDK resources at deploy time */
@@ -48,13 +49,11 @@ export interface TestScenarioProps {
  * Lambda config is stored in SSM Parameter Store and cached after first cold start.
  */
 export class TestScenarioStack extends cdk.Stack {
+	/** The Lambda@Edge function; CiRoleStack grants the CI role access to it. */
+	public readonly edgeFunction: IFunction;
+
 	constructor(scope: Construct, id: string, config: TestScenarioProps) {
-		super(scope, id, {
-			env: {
-				account: process.env.CDK_DEFAULT_ACCOUNT,
-				region: 'us-east-1', // Required for Lambda@Edge
-			},
-		});
+		super(scope, id, { env: TEST_ENV });
 
 		const websiteBucket = new Bucket(this, 'WebBucket', {
 			websiteIndexDocument: 'index.html',
@@ -99,6 +98,7 @@ export class TestScenarioStack extends cdk.Stack {
 				externalModules: ['@aws-sdk/*'],
 			},
 		});
+		this.edgeFunction = authHandler;
 
 		const distribution = new Distribution(this, 'WebDistribution', {
 			comment: `${this.stackName} - ${config.testScenario}`,

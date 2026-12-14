@@ -41,13 +41,13 @@ npm install
 
 ### 2. Deploy Test Infrastructure
 
-Deploy both test stacks (one-time setup, ~30-40 minutes):
+Deploy all test scenario stacks (one-time setup, ~30-40 minutes):
 
 ```bash
 # Bootstrap the AWS account and region for CDK usage, if not already done
 npx cdk bootstrap
 
-# Deploy all stacks at once
+# Deploy all test scenario stacks
 npm run deploy:test
 
 # Or deploy stacks individually
@@ -98,25 +98,97 @@ npm run test:integration:teardown
 npm run destroy:test
 
 # Or destroy a single stack
-npx cdk destroy CognitoAtEdgeTest-BasicAuth
-npx cdk destroy CognitoAtEdgeTest-ClientSecret
+npx cdk destroy --exclusively CognitoAtEdgeTest-BasicAuth
+npx cdk destroy --exclusively CognitoAtEdgeTest-ClientSecret
 ```
+
+Keep `--exclusively`: the CI role stack depends on the test stacks, and without it `cdk destroy` also destroys the stacks that depend on the ones you name.
+
+## Continuous Integration
+
+The [Integration tests workflow](../.github/workflows/integration-tests.yml) runs the suite in GitHub Actions against the persistent test stacks.
+
+### Triggering
+
+The workflow never uses `pull_request_target`, following GitHub Actions security guidance: code from a PR only gets AWS credentials after a maintainer approves the run on the `integration-tests` GitHub Environment.
+
+**PRs from a branch in this repo** (contributors with write access):
+
+1. A maintainer applies the `run-integration-tests` label.
+2. The run waits for review on the `integration-tests` environment. A required reviewer checks the PR's current commit, including any changes to `.github/workflows/`, `package.json`, `package-lock.json` and `integration-tests/`, then approves it (Review deployments → Approve and deploy).
+3. Results are posted as a PR comment and as a check on the commit.
+
+While the label is on, every push starts a new run that waits for approval again. Remove the label to stop testing a PR.
+
+**PRs from a fork**: GitHub does not issue OIDC tokens to fork PR workflows, so the job is skipped. To test a fork's commit, a maintainer:
+
+1. Reviews the PR's code.
+2. Pushes the PR's head commit to an `integ/*` branch:
+
+   ```bash
+   git fetch origin pull/<number>/head:integ/pr-<number>
+   git push origin integ/pr-<number>
+   ```
+
+3. Runs the workflow manually: Actions → Integration tests → Run workflow, branch `integ/pr-<number>`, and `pr_number` set to the fork PR's number so the results are posted there.
+4. Approves the environment deployment, as for in-repo PRs.
+5. Deletes the `integ/pr-<number>` branch afterwards, and repeats from step 1 if the contributor pushes changes.
+
+**Push to `main`**: each merge queues a run, also behind the environment approval.
+
+> **Before approving a run**: the code under test runs with the CI role's AWS credentials, and for PR runs the workflow file itself comes from the PR branch. Review the exact commit before approving. Dependency lifecycle scripts are skipped (`npm ci --ignore-scripts`), but the test, setup and deploy scripts all come from that commit.
+
+### Workflow Steps
+
+1. Check out the commit under test and install dependencies with lifecycle scripts disabled.
+2. Assume the CI role via AWS OIDC (no long-lived credentials in GitHub).
+3. Deploy Lambda code with `npm run deploy:test:lambda`. This uses `scripts/deploy-lambda.ts` to update the Lambda + CloudFront directly via the AWS SDK, avoiding a full `npx cdk deploy` in CI. See [SDK-Based Lambda Deploy](#sdk-based-lambda-deploy) for the IAM permissions this requires.
+4. Create temporary Cognito users with `npm run test:integration:setup`.
+5. Run Playwright tests with `npm run test:integration`.
+6. Delete temporary users with `npm run test:integration:teardown` (always runs, even on test failure).
+7. Upload the Playwright HTML report (with failure screenshots) and `test-results.json` as the `integration-test-results` artifact, kept 3 days. Anyone with read access to the repository can download it, so Playwright traces and videos, which record the test password and Cognito tokens, are turned off when `CI` is set.
+8. For PR runs and manual runs with `pr_number`, a separate job without AWS access posts a summary comment on the PR (pass/fail counts, duration, run link).
+
+Runs share the test stacks, so the test job never runs two at once. It uses job-level `concurrency: integration-tests` with `queue: max`, so waiting runs queue up instead of the newest one cancelling the others, and runs whose test job is skipped never join the queue.
+
+### One-Time Setup
+
+1. **Deploy the CI role** with credentials that can create IAM resources in the test account:
+
+   ```bash
+   npx cdk deploy CognitoAtEdge-CiRole
+   ```
+
+   This creates the GitHub Actions OIDC provider and the `CognitoAtEdgeTest-CiRole` role (`cdk/lib/CiRoleStack.ts`). The stack reads the Lambda@Edge function ARNs from the test stacks' outputs, so CDK deploys the test stacks first if they are not up to date. An account can have only one provider for `token.actions.githubusercontent.com`. If one already exists, pass its ARN as `existingOidcProviderArn` in `cdk/bin/cdk.ts`. Note the `RoleArn` stack output.
+
+   The role trusts only jobs from `awslabs/cognito-at-edge` that reference the `integration-tests` environment. Its permissions are limited to reading the `CognitoAtEdgeTest-*` stacks, updating the Lambda@Edge function of each test stack by exact ARN, updating distributions tagged `Project=CognitoAtEdgeTest`, listing user pools, and managing users in user pools tagged `Project=CognitoAtEdgeTest`.
+
+2. **Create the GitHub Environment**: Settings → Environments → New environment, named `integration-tests`:
+   - **Required reviewers**: the maintainers team. Enable **Prevent self-review** so whoever triggered a run cannot approve it.
+   - **Allow administrators to bypass configured protection rules**: turn this off. GitHub enables it by default, and it would let a repository admin start a run without anyone else's approval.
+   - **Deployment branches and tags**: selected branches and tags, with the rules `main`, `integ/*` and `refs/pull/*/merge`. GitHub matches these rules against the run's `GITHUB_REF`, which is `refs/pull/<number>/merge` for PR runs. Fork PR runs also match the last rule, but they never get an OIDC token and the job skips them.
+   - **Environment variable** `AWS_ROLE_ARN`: the `RoleArn` output from step 1. The role ARN is not a secret.
+
+3. **Create the label** `run-integration-tests` (Issues → Labels).
 
 ## Architecture
 
 ### Persistent Infrastructure
 
-One persistent CDK stack per test scenario is deployed once via `cdk deploy --all`. Each stack contains CloudFront + Lambda@Edge + S3 + Cognito resources and is reused across test runs (~2-3 minutes per run vs 15-20 minutes for a fresh deployment).
+One persistent CDK stack per test scenario is deployed once via `npm run deploy:test`. Each stack contains CloudFront + Lambda@Edge + S3 + Cognito resources and is reused across test runs (~2-3 minutes per run vs 15-20 minutes for a fresh deployment).
 
-All stacks are defined in a single CDK app at `cdk/bin/cdk.ts`. Run `npx cdk list` to see the current set.
+All stacks, including the `CognitoAtEdge-CiRole` stack for CI, are defined in a single CDK app at `cdk/bin/cdk.ts`. Run `npx cdk list` to see the current set. The `deploy:test` and `destroy:test` scripts name the test scenario stacks explicitly so they never touch the CI role.
+
+The CI role stack references the test stacks' functions weakly (`Fn::GetStackOutput` instead of a CloudFormation export), so the test stacks can be destroyed and redeployed without touching it. The function names are fixed, so the ARNs in the role's policy stay valid across redeploys. The stack still depends on the test stacks, which is why `destroy:test` uses `--exclusively`.
 
 ### SDK-Based Lambda Deploy
 
 For CI and iterative local development, `scripts/deploy-lambda.ts` uses the AWS SDK to update Lambda code and CloudFront associations directly, bypassing CloudFormation entirely. This requires far fewer IAM permissions than a full CDK deployment role:
 
-- `lambda:UpdateFunctionCode`, `lambda:PublishVersion`
+- `lambda:UpdateFunctionCode`, `lambda:PublishVersion`, `lambda:GetFunction`
+- `lambda:EnableReplication*`, `lambda:DisableReplication*` (required by CloudFront to swap the associated Lambda@Edge version)
 - `cloudformation:DescribeStacks` (to read stack outputs)
-- `cloudfront:ListDistributions`, `cloudfront:GetDistribution*`, `cloudfront:UpdateDistribution`
+- `cloudfront:GetDistribution`, `cloudfront:GetDistributionConfig`, `cloudfront:UpdateDistribution`
 
 ### Stack Output Discovery
 

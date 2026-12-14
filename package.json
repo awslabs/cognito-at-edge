@@ -24,7 +24,7 @@
 		"test:integration:ui": "playwright test --ui",
 		"deploy:test": "cdk deploy CognitoAtEdgeTest-BasicAuth CognitoAtEdgeTest-ClientSecret --require-approval never",
 		"deploy:test:lambda": "node --experimental-strip-types integration-tests/scripts/deploy-lambda.ts",
-		"destroy:test": "cdk destroy --all",
+		"destroy:test": "cdk destroy --exclusively CognitoAtEdgeTest-BasicAuth CognitoAtEdgeTest-ClientSecret",
 		"prepare": "husky"
 	},
 	"dependencies": {
@@ -44,7 +44,7 @@
 		"@types/jest": "^30.0.0",
 		"@types/node": "^20.19.33",
 		"aws-cdk": "^2.1105.0",
-		"aws-cdk-lib": "^2.237.1",
+		"aws-cdk-lib": "^2.261.0",
 		"constructs": "^10.4.5",
 		"esbuild": "^0.28.1",
 		"eslint": "^10.9.1",
