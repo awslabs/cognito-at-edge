@@ -29,9 +29,18 @@ type DerivedAuthenticatorParams =
 	| 'userPoolAppSecret'
 	| 'userPoolDomain';
 
+/**
+ * Prefix of every test scenario stack name. The deploy:test and destroy:test
+ * scripts and the CI role's CloudFormation permission match on it, and it
+ * keeps the test stacks apart from the CI role stack (`CognitoAtEdge-CiRole`).
+ */
+export const STACK_NAME_PREFIX = 'CognitoAtEdgeTest-';
+
+export type TestScenarioStackName = `${typeof STACK_NAME_PREFIX}${string}`;
+
 export interface TestScenarioProps {
 	/** Unique name for the CloudFormation stack */
-	stackName: string;
+	stackName: TestScenarioStackName;
 
 	/** Whether to generate an app client secret */
 	generateAppClientSecret: boolean;

@@ -1,11 +1,12 @@
 /**
  * Resolves CDK stack outputs by querying CloudFormation directly.
- * Scenario definitions are the single source of truth for stack names.
+ * Scenarios come from integration-tests/scenarios.ts, shared with the CDK app.
  */
 import {
 	CloudFormationClient,
 	DescribeStacksCommand,
 } from '@aws-sdk/client-cloudformation';
+import { SCENARIOS as TEST_SCENARIOS } from '../../scenarios.ts';
 
 const cfn = new CloudFormationClient({ region: 'us-east-1' });
 
@@ -14,10 +15,10 @@ export interface ScenarioDefinition {
 	stackName: string;
 }
 
-export const SCENARIOS: ScenarioDefinition[] = [
-	{ name: 'basic-auth', stackName: 'CognitoAtEdgeTest-BasicAuth' },
-	{ name: 'client-secret', stackName: 'CognitoAtEdgeTest-ClientSecret' },
-];
+export const SCENARIOS: ScenarioDefinition[] = TEST_SCENARIOS.map((s) => ({
+	name: s.testScenario,
+	stackName: s.stackName,
+}));
 
 export interface StackOutput {
 	DistributionUrl: string;

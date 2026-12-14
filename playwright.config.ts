@@ -1,5 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 import { existsSync, readFileSync } from 'fs';
+import { SCENARIOS } from './integration-tests/scenarios';
 
 const ENV_PATH = './integration-tests/test-environment.json';
 
@@ -60,23 +61,13 @@ export default defineConfig({
 		video: process.env.CI ? 'off' : 'retain-on-failure',
 	},
 
-	// Configure projects for major browsers
-	projects: [
-		{
-			name: 'basic-auth',
-			testMatch: '**/basic-auth.spec.ts',
-			use: {
-				...devices['Desktop Chrome'],
-				baseURL: getBaseURL('basic-auth'),
-			},
+	// One project per scenario, running playwright/tests/<testScenario>.spec.ts
+	projects: SCENARIOS.map(({ testScenario }) => ({
+		name: testScenario,
+		testMatch: `**/${testScenario}.spec.ts`,
+		use: {
+			...devices['Desktop Chrome'],
+			baseURL: getBaseURL(testScenario),
 		},
-		{
-			name: 'client-secret',
-			testMatch: '**/client-secret-auth.spec.ts',
-			use: {
-				...devices['Desktop Chrome'],
-				baseURL: getBaseURL('client-secret'),
-			},
-		},
-	],
+	})),
 });
