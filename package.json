@@ -22,9 +22,9 @@
 		"test:integration:teardown": "node --experimental-strip-types integration-tests/scripts/delete-test-users.ts",
 		"test:integration:headed": "playwright test --headed",
 		"test:integration:ui": "playwright test --ui",
-		"deploy:test": "cdk deploy CognitoAtEdgeTest-BasicAuth CognitoAtEdgeTest-ClientSecret --require-approval never",
-		"deploy:test:lambda": "node --experimental-strip-types integration-tests/scripts/deploy-lambda.ts",
-		"destroy:test": "cdk destroy --exclusively CognitoAtEdgeTest-BasicAuth CognitoAtEdgeTest-ClientSecret",
+		"deploy:test": "npm run build && cdk deploy 'CognitoAtEdgeTest-*' --require-approval never",
+		"deploy:test:lambda": "npm run build && node --experimental-strip-types integration-tests/scripts/deploy-lambda.ts",
+		"destroy:test": "cdk destroy --exclusively 'CognitoAtEdgeTest-*'",
 		"prepare": "husky"
 	},
 	"dependencies": {

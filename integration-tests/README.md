@@ -25,13 +25,20 @@ Planned:
 - Cookie settings variations
 - Performance metrics
 
+### Adding a Test Scenario
+
+1. Add an entry to `SCENARIOS` in `scenarios.ts`. The CDK app, the scripts and `playwright.config.ts` all read this list. The stack name must start with `CognitoAtEdgeTest-` (`STACK_NAME_PREFIX`); the type of `stackName` enforces it.
+2. Add the tests as `playwright/tests/<testScenario>.spec.ts`. Playwright creates one project per scenario and runs that file against its distribution.
+3. Deploy the new stack with `npm run deploy:test`.
+4. Redeploy the CI role so it can update the new Lambda@Edge function: `npx cdk deploy CognitoAtEdge-CiRole`, with the same administrator credentials as in [One-Time Setup](#one-time-setup). Until then, CI runs fail with an access denied error on the new function.
+
 ## Quick Start (Local Testing)
 
 ### Prerequisites
 
-- Node.js 22+ (for native TypeScript support)
-- AWS CLI configured with credentials
-- AWS account for testing
+- Node.js 22.6+ (the scripts run TypeScript with `--experimental-strip-types`; CI uses Node.js 24)
+- AWS credentials for a test account, in any form the AWS CLI and SDK pick up (profile, environment variables, SSO)
+- The `zip` command (`deploy:test:lambda` packages the bundle with it)
 
 ### 1. Install Dependencies
 
@@ -47,10 +54,11 @@ Deploy all test scenario stacks (one-time setup, ~30-40 minutes):
 # Bootstrap the AWS account and region for CDK usage, if not already done
 npx cdk bootstrap
 
-# Deploy all test scenario stacks
+# Build the library and deploy all test scenario stacks
 npm run deploy:test
 
-# Or deploy stacks individually
+# Or deploy stacks individually (build the library first)
+npm run build
 npx cdk deploy CognitoAtEdgeTest-BasicAuth
 npx cdk deploy CognitoAtEdgeTest-ClientSecret
 ```
@@ -65,7 +73,7 @@ After the initial deployment, use the faster SDK-based update:
 npm run deploy:test:lambda
 ```
 
-This bundles the Lambda function, updates the code, publishes a new version, and updates CloudFront without running CloudFormation.
+This builds the library, bundles the Lambda function, updates the code, publishes a new version, and updates CloudFront without running CloudFormation.
 
 ### 4. Create Test Users
 
@@ -177,7 +185,7 @@ Runs share the test stacks, so the test job never runs two at once. It uses job-
 
 One persistent CDK stack per test scenario is deployed once via `npm run deploy:test`. Each stack contains CloudFront + Lambda@Edge + S3 + Cognito resources and is reused across test runs (~2-3 minutes per run vs 15-20 minutes for a fresh deployment).
 
-All stacks, including the `CognitoAtEdge-CiRole` stack for CI, are defined in a single CDK app at `cdk/bin/cdk.ts`. Run `npx cdk list` to see the current set. The `deploy:test` and `destroy:test` scripts name the test scenario stacks explicitly so they never touch the CI role.
+All stacks, including the `CognitoAtEdge-CiRole` stack for CI, are defined in a single CDK app at `cdk/bin/cdk.ts`. Run `npx cdk list` to see the current set. The `deploy:test` and `destroy:test` scripts select the test scenario stacks with the `CognitoAtEdgeTest-*` pattern, which does not match the CI role stack (`CognitoAtEdge-CiRole`).
 
 The CI role stack references the test stacks' functions weakly (`Fn::GetStackOutput` instead of a CloudFormation export), so the test stacks can be destroyed and redeployed without touching it. The function names are fixed, so the ARNs in the role's policy stay valid across redeploys. The stack still depends on the test stacks, which is why `destroy:test` uses `--exclusively`.
 
@@ -192,7 +200,7 @@ For CI and iterative local development, `scripts/deploy-lambda.ts` uses the AWS 
 
 ### Stack Output Discovery
 
-Scripts query CloudFormation at runtime via `scripts/lib/stack-outputs.ts`. No `--outputs-file` JSON files needed. Scenario definitions (names + stack names) are the single source of truth.
+Scripts query CloudFormation at runtime via `scripts/lib/stack-outputs.ts`. No `--outputs-file` JSON files needed. The scenario names and stack names come from `scenarios.ts`, the same list the CDK app uses.
 
 ### Lambda@Edge Configuration
 

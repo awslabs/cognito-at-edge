@@ -2,36 +2,13 @@
 import * as cdk from 'aws-cdk-lib';
 import { CiRoleStack } from '../lib/CiRoleStack';
 import { TEST_ENV } from '../lib/environment';
-import { TestScenarioProps, TestScenarioStack } from '../lib/TestScenarioStack';
+import { TestScenarioStack } from '../lib/TestScenarioStack';
+import { SCENARIOS } from '../../scenarios';
 
 const app = new cdk.App();
 
-// Configuration for all test scenarios
-const configs: TestScenarioProps[] = [
-	{
-		stackName: 'CognitoAtEdgeTest-BasicAuth',
-		testScenario: 'basic-auth',
-		generateAppClientSecret: false,
-		authenticatorParams: {},
-	},
-	{
-		stackName: 'CognitoAtEdgeTest-ClientSecret',
-		testScenario: 'client-secret',
-		generateAppClientSecret: true,
-		authenticatorParams: {
-			disableCookieDomain: true,
-			cookiePath: '/',
-			parseAuthPath: '/oauth2/idpresponse',
-			logoutConfiguration: {
-				logoutUri: '/logout',
-				logoutRedirectUri: '/',
-			},
-		},
-	},
-];
-
 // Create all test stacks
-const testStacks = configs.map(
+const testStacks = SCENARIOS.map(
 	(config) => new TestScenarioStack(app, config.stackName, config),
 );
 
