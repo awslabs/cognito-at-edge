@@ -14,13 +14,13 @@ This directory contains:
 
 Current:
 
-- **basic-auth**: authentication flow without an app client secret
+- **basic-auth**: authentication flow without an app client secret, with default settings apart from a logout configuration
 - **client-secret**: authentication flow with an app client secret, `disableCookieDomain`, a custom `cookiePath`, a `parseAuthPath` of `/oauth2/idpresponse`, and a logout configuration
+
+Both scenarios also test refreshing the session when the id token is invalid and returning to a deep link (path and query string) after login, and that logout clears the cookies and revokes the refresh token (`playwright/tests/session-tests.ts`). Logout runs in both because revoking the refresh token takes a different request with and without an app client secret.
 
 Planned:
 
-- Token refresh flow
-- Logout flow
 - CSRF protection
 - Cookie settings variations
 - Performance metrics
