@@ -12,3 +12,7 @@
 # execute under the CI role during `npm ci`.
 /package.json                           @awslabs/aws-sa-innovation-labs
 /package-lock.json                      @awslabs/aws-sa-innovation-labs
+
+# npm registry config. Pointing it at another registry would change where
+# `npm ci` downloads code from under the CI role.
+/.npmrc                                 @awslabs/aws-sa-innovation-labs
