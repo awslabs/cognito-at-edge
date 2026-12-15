@@ -18,6 +18,7 @@ Current:
 - **client-secret**: authentication flow with an app client secret, `disableCookieDomain`, a custom `cookiePath`, a `parseAuthPath` of `/oauth2/idpresponse`, and a logout configuration
 - **managed-login**: the same settings as basic-auth, with the user pool domain on Cognito's managed login instead of the classic hosted UI
 - **csrf-protection**: the same settings as basic-auth, plus `csrfProtection`. Tests the nonce, nonceHmac and pkce cookies across login, that the callback is rejected when its state or CSRF cookies don't match, and a deep link with several query parameters. The `nonceSigningSecret` is a Secrets Manager secret that the stack generates on first deploy. The SSM config gets it through a CloudFormation dynamic reference, so it is never in the repo or the synthesized template, but it is stored in plain text in the SSM config parameter, like the app client secret
+- **separate-handlers**: the authentication gateway setup, with `handleSignIn`, `handleParseAuth`, `handleRefreshToken` and `handleSignOut` each on its own cache behavior (`/signIn`, `/parseAuth`, `/refreshToken`, `/logout`) and Lambda@Edge function, and `handle()` on the default behavior to protect the content
 
 Every scenario also tests refreshing the session when the id token is invalid and returning to a deep link (path and query string) after login, and that logout clears the cookies and revokes the refresh token (`playwright/tests/session-tests.ts`). Logout is tested with and without an app client secret, because revoking the refresh token takes a different request in each case.
 
@@ -31,7 +32,7 @@ Planned:
 1. Add an entry to `SCENARIOS` in `scenarios.ts`. The CDK app, the scripts, `playwright.config.ts` and the Lambda@Edge handler all read this list. The stack name must start with `CognitoAtEdgeTest-` (`STACK_NAME_PREFIX` in `cdk/lib/environment.ts`); the type of `stackName` enforces it.
 2. Add the tests as `playwright/tests/<testScenario>.spec.ts`. Playwright creates one project per scenario and runs that file against its distribution.
 3. Deploy the new stack with `npm run deploy:test`. Later changes to the scenario's `authenticatorParams` only need `npm run deploy:test:lambda`, which CI runs, because the handler bundles them (see [Lambda@Edge Configuration](#lambdaedge-configuration)). Changes that touch the stack's resources need `npm run deploy:test`: the other fields, such as `generateAppClientSecret` or `managedLogin`, and `parseAuthPath`, which also sets the app client's callback URL.
-4. Redeploy the CI role so it can update the new Lambda@Edge function: `npx cdk deploy CognitoAtEdge-CiRole`, with the same administrator credentials as in [One-Time Setup](#one-time-setup). Until then, CI runs fail with an access denied error on the new function.
+4. Redeploy the CI role so it can update the new Lambda@Edge functions: `npx cdk deploy CognitoAtEdge-CiRole`, with the same administrator credentials as in [One-Time Setup](#one-time-setup). Until then, CI runs fail with an access denied error on the new functions.
 
 ## Quick Start (Local Testing)
 
@@ -67,9 +68,10 @@ npx cdk deploy CognitoAtEdgeTest-BasicAuth
 npx cdk deploy CognitoAtEdgeTest-ClientSecret
 npx cdk deploy CognitoAtEdgeTest-ManagedLogin
 npx cdk deploy CognitoAtEdgeTest-CsrfProtection
+npx cdk deploy CognitoAtEdgeTest-SeparateHandlers
 ```
 
-Each stack provisions a CloudFront distribution, a Lambda@Edge function, an S3 bucket with a placeholder `index.html`, a Cognito User Pool + Domain, a User Pool Client (with an app client secret for the client-secret scenario), a Secrets Manager secret holding the nonce signing secret for the csrf-protection scenario, and an SSM parameter with the Authenticator settings derived from these resources. The parameter is a plain `String`, not a `SecureString` or a Secrets Manager secret, so the app client secret and the nonce signing secret in it are readable by anyone in the account with `ssm:GetParameter` on it; the handler redacts them when it logs the configuration. Each stack takes ~15-20 minutes on first deploy; most of that is CloudFront propagation.
+Each stack provisions a CloudFront distribution, a Lambda@Edge function (one per cache behavior for separate-handlers), an S3 bucket with a placeholder `index.html`, a Cognito User Pool + Domain, a User Pool Client (with an app client secret for the client-secret scenario), a Secrets Manager secret holding the nonce signing secret for the csrf-protection scenario, and an SSM parameter with the Authenticator settings derived from these resources. The parameter is a plain `String`, not a `SecureString` or a Secrets Manager secret, so the app client secret and the nonce signing secret in it are readable by anyone in the account with `ssm:GetParameter` on it; the handler redacts them when it logs the configuration. Each stack takes ~15-20 minutes on first deploy; most of that is CloudFront propagation.
 
 ### 3. Update Lambda Code (Subsequent Runs)
 
@@ -116,6 +118,7 @@ npx cdk destroy --exclusively CognitoAtEdgeTest-BasicAuth
 npx cdk destroy --exclusively CognitoAtEdgeTest-ClientSecret
 npx cdk destroy --exclusively CognitoAtEdgeTest-ManagedLogin
 npx cdk destroy --exclusively CognitoAtEdgeTest-CsrfProtection
+npx cdk destroy --exclusively CognitoAtEdgeTest-SeparateHandlers
 ```
 
 Keep `--exclusively`: the CI role stack depends on the test stacks, and without it `cdk destroy` also destroys the stacks that depend on the ones you name.
@@ -183,7 +186,7 @@ Do these steps in order. The environment's protection rules must exist before th
 
    This creates the GitHub Actions OIDC provider and the `CognitoAtEdgeTest-CiRole` role (`cdk/lib/CiRoleStack.ts`). The stack reads the Lambda@Edge function ARNs from the test stacks' outputs, so CDK deploys the test stacks first if they are not up to date. An account can have only one provider for `token.actions.githubusercontent.com`. If one already exists, pass its ARN as `existingOidcProviderArn` in `cdk/bin/cdk.ts`. Note the `RoleArn` stack output.
 
-   The role trusts only jobs from `awslabs/cognito-at-edge` that reference the `integration-tests` environment. Its permissions are limited to reading the `CognitoAtEdgeTest-*` stacks, updating the Lambda@Edge function of each test stack by exact ARN, updating distributions tagged `Project=CognitoAtEdgeTest`, listing user pools, and managing users in user pools tagged `Project=CognitoAtEdgeTest`.
+   The role trusts only jobs from `awslabs/cognito-at-edge` that reference the `integration-tests` environment. Its permissions are limited to reading the `CognitoAtEdgeTest-*` stacks, updating the Lambda@Edge functions of each test stack by exact ARN, updating distributions tagged `Project=CognitoAtEdgeTest`, listing user pools, and managing users in user pools tagged `Project=CognitoAtEdgeTest`.
 
 3. **Set the environment variable** `AWS_ROLE_ARN` on the `integration-tests` environment to the `RoleArn` output from step 2. The role ARN is not a secret.
 
@@ -234,10 +237,12 @@ Scripts query CloudFormation at runtime via `scripts/lib/stack-outputs.ts`. No `
 
 Lambda@Edge doesn't support environment variables. The Authenticator config comes from two places:
 
-- The scenario's `authenticatorParams` in `scenarios.ts`, bundled into the handler (`cdk/lib/function.ts`). The handler finds its scenario from its function name, `CognitoAtEdgeTest-<testScenario>`. Both `cdk deploy` and `npm run deploy:test:lambda` bundle the handler, so CI always tests the scenario config of the commit under test.
-- The values derived from the stack's resources (`region`, `userPoolId`, `userPoolAppId`, `userPoolAppSecret`, `userPoolDomain`, and `csrfProtection` with its generated `nonceSigningSecret`), which the CDK stack stores in SSM Parameter Store at `/{functionName}/config`. Only `cdk deploy` writes them.
+- The scenario's `authenticatorParams` in `scenarios.ts`, bundled into the handler (`cdk/lib/function.ts`). The handler finds its scenario from its function name, `CognitoAtEdgeTest-<testScenario>`, or `CognitoAtEdgeTest-<testScenario>-<handler>` for a separate handler. Every function runs the same bundle: `function.ts` exports `handler` (`handle()`, on the default behavior) and one export per separate handler. Both `cdk deploy` and `npm run deploy:test:lambda` bundle the handler, so CI always tests the scenario config of the commit under test.
+- The values derived from the stack's resources (`region`, `userPoolId`, `userPoolAppId`, `userPoolAppSecret`, `userPoolDomain`, and `csrfProtection` with its generated `nonceSigningSecret`), which the CDK stack stores in SSM Parameter Store at `/CognitoAtEdgeTest-<testScenario>/config`, one parameter per scenario that all its functions read. Only `cdk deploy` writes them.
 
 The handler reads the parameter on cold start, merges the two, and caches the Authenticator instance.
+
+`scripts/deploy-lambda.ts` updates every function of a stack and points each cache behavior at its new version, in one distribution update. It finds the separate handlers' functions in the `SeparateHandlerFunctions` stack output (path pattern to function name).
 
 ## Troubleshooting
 

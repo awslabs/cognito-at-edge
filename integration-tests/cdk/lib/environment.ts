@@ -23,9 +23,17 @@ export const STACK_NAME_PREFIX = 'CognitoAtEdgeTest-';
 export type TestScenarioStackName = `${typeof STACK_NAME_PREFIX}${string}`;
 
 /**
- * Name of a test scenario's Lambda@Edge function. The handler uses it to find
- * its scenario in scenarios.ts, and the SSM parameter is named after it.
+ * Name of a test scenario's Lambda@Edge function: the one on the default
+ * behavior, or with `handler`, the one running that separate handler (see
+ * TestScenarioProps.separateHandlers). The handler uses it to find its
+ * scenario in scenarios.ts, and the scenario's SSM parameter is named after
+ * the default function.
  */
-export function edgeFunctionName(testScenario: string): string {
-	return `CognitoAtEdgeTest-${testScenario}`;
+export function edgeFunctionName(
+	testScenario: string,
+	handler?: string,
+): string {
+	return handler
+		? `CognitoAtEdgeTest-${testScenario}-${handler}`
+		: `CognitoAtEdgeTest-${testScenario}`;
 }

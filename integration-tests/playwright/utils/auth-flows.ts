@@ -47,6 +47,28 @@ export async function corruptIdToken(
 	]);
 }
 
+/**
+ * Replace the refreshToken cookie's value so Cognito rejects it, while keeping
+ * the other cookies (including a valid id token) intact.
+ */
+export async function corruptRefreshToken(
+	context: BrowserContext,
+	url: string,
+): Promise<void> {
+	const cookies = await context.cookies(url);
+	const refreshToken = cookies.find(
+		(c) =>
+			c.name.startsWith(COGNITO_COOKIE_PREFIX) &&
+			c.name.endsWith('.refreshToken'),
+	);
+	expect(refreshToken, 'refreshToken cookie to be set').toBeDefined();
+	if (!refreshToken) return;
+
+	await context.addCookies([
+		{ ...refreshToken, value: 'invalid-refresh-token' },
+	]);
+}
+
 /** GET a path on the distribution with the context's cookies, without following redirects. */
 export async function getWithoutRedirect(
 	context: BrowserContext,

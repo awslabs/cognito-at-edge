@@ -30,6 +30,13 @@ import {
 } from './environment';
 import { AuthenticatorParams } from '../../../dist';
 
+/** Authenticator methods that a scenario can put on their own cache behavior */
+export type SeparateHandler =
+	| 'handleSignIn'
+	| 'handleParseAuth'
+	| 'handleRefreshToken'
+	| 'handleSignOut';
+
 /**
  * AuthenticatorParams fields derived from CDK resources at deploy time. The
  * stack writes them to SSM; the handler bundles the other fields.
@@ -65,6 +72,14 @@ export interface TestScenarioProps {
 	csrfProtection?: boolean;
 
 	/**
+	 * Authenticator methods to run on their own CloudFront cache behaviors,
+	 * keyed by path pattern (e.g. `{ '/signIn': 'handleSignIn' }`). Each gets
+	 * its own Lambda@Edge function, as the README's authentication gateway
+	 * setup describes. The default behavior always runs `handle()`.
+	 */
+	separateHandlers?: Record<string, SeparateHandler>;
+
+	/**
 	 * Authenticator configuration, bundled into the handler. The stack-derived
 	 * fields are read from SSM.
 	 */
@@ -78,8 +93,8 @@ export interface TestScenarioProps {
  * handler caches the Authenticator after its first cold start.
  */
 export class TestScenarioStack extends cdk.Stack {
-	/** The Lambda@Edge function; CiRoleStack grants the CI role access to it. */
-	public readonly edgeFunction: IFunction;
+	/** The Lambda@Edge functions; CiRoleStack grants the CI role access to them. */
+	public readonly edgeFunctions: IFunction[];
 
 	constructor(scope: Construct, id: string, config: TestScenarioProps) {
 		super(scope, id, { env: TEST_ENV });
@@ -123,23 +138,48 @@ export class TestScenarioStack extends cdk.Stack {
 			}),
 		});
 
-		const authHandler = new NodejsFunction(this, 'AuthLambda', {
-			runtime: Runtime.NODEJS_24_X,
-			entry: path.join(__dirname, 'function.ts'),
-			handler: 'handler',
-			functionName: edgeFunctionName(config.testScenario),
-			bundling: {
-				externalModules: ['@aws-sdk/*'],
-			},
-		});
-		this.edgeFunction = authHandler;
+		// One function per handler, all from the same bundle: function.ts
+		// exports `handler` (handle()) and one export per SeparateHandler.
+		const createEdgeFunction = (
+			id: string,
+			handler: string,
+			functionName: string,
+		) =>
+			new NodejsFunction(this, id, {
+				runtime: Runtime.NODEJS_24_X,
+				entry: path.join(__dirname, 'function.ts'),
+				handler,
+				functionName,
+				bundling: {
+					externalModules: ['@aws-sdk/*'],
+				},
+			});
 
+		const authHandler = createEdgeFunction(
+			'AuthLambda',
+			'handler',
+			edgeFunctionName(config.testScenario),
+		);
+		const separateHandlers = Object.entries(config.separateHandlers ?? {}).map(
+			([pathPattern, handler]) => {
+				const functionName = edgeFunctionName(config.testScenario, handler);
+				return {
+					pathPattern,
+					handler,
+					functionName,
+					fn: createEdgeFunction(`${handler}Lambda`, handler, functionName),
+				};
+			},
+		);
+		this.edgeFunctions = [authHandler, ...separateHandlers.map((h) => h.fn)];
+
+		const origin = S3BucketOrigin.withOriginAccessIdentity(websiteBucket, {
+			originAccessIdentity: oai,
+		});
 		const distribution = new Distribution(this, 'WebDistribution', {
 			comment: `${this.stackName} - ${config.testScenario}`,
 			defaultBehavior: {
-				origin: S3BucketOrigin.withOriginAccessIdentity(websiteBucket, {
-					originAccessIdentity: oai,
-				}),
+				origin,
 				viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
 				allowedMethods: AllowedMethods.ALLOW_GET_HEAD_OPTIONS,
 				cachePolicy: CachePolicy.CACHING_OPTIMIZED,
@@ -150,6 +190,25 @@ export class TestScenarioStack extends cdk.Stack {
 					},
 				],
 			},
+			// The handlers always answer the viewer request themselves, so these
+			// behaviors never reach the origin or the cache.
+			additionalBehaviors: Object.fromEntries(
+				separateHandlers.map(({ pathPattern, fn }) => [
+					pathPattern,
+					{
+						origin,
+						viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+						allowedMethods: AllowedMethods.ALLOW_GET_HEAD_OPTIONS,
+						cachePolicy: CachePolicy.CACHING_DISABLED,
+						edgeLambdas: [
+							{
+								eventType: LambdaEdgeEventType.VIEWER_REQUEST,
+								functionVersion: fn.currentVersion,
+							},
+						],
+					},
+				]),
+			),
 			defaultRootObject: 'index.html',
 		});
 
@@ -194,8 +253,9 @@ export class TestScenarioStack extends cdk.Stack {
 				})
 			: undefined;
 
-		// Lambda@Edge doesn't support environment variables, so the handler
-		// reads the stack-derived config from SSM on cold start. The static
+		// Lambda@Edge doesn't support environment variables, so the handlers
+		// read the stack-derived config from SSM on cold start: one parameter
+		// per scenario, which all its functions read. The static
 		// authenticatorParams are bundled into the handler instead (see
 		// function.ts), so that deploy:test:lambda picks up changes to them.
 		const ssmParamName = `/${edgeFunctionName(config.testScenario)}/config`;
@@ -214,24 +274,25 @@ export class TestScenarioStack extends cdk.Stack {
 				},
 			}),
 		});
-		// Grant Lambda read access to the SSM parameter using the known
-		// parameter name directly, avoiding a resource dependency on the
+		// Grant every function of the scenario read access to the parameter,
+		// using its known name directly, avoiding a resource dependency on the
 		// SSM parameter (which would create a circular dependency).
-		authHandler.addToRolePolicy(
-			new PolicyStatement({
-				actions: ['ssm:GetParameter'],
-				resources: [
-					cdk.Arn.format(
-						{
-							service: 'ssm',
-							resource: 'parameter',
-							resourceName: ssmParamName.replace(/^\//, ''),
-						},
-						this,
-					),
-				],
-			}),
+		const ssmParamArn = cdk.Arn.format(
+			{
+				service: 'ssm',
+				resource: 'parameter',
+				resourceName: ssmParamName.replace(/^\//, ''),
+			},
+			this,
 		);
+		for (const fn of this.edgeFunctions) {
+			fn.addToRolePolicy(
+				new PolicyStatement({
+					actions: ['ssm:GetParameter'],
+					resources: [ssmParamArn],
+				}),
+			);
+		}
 
 		// Stack outputs for Playwright tests
 		new CfnOutput(this, 'DistributionUrl', {
@@ -258,6 +319,17 @@ export class TestScenarioStack extends cdk.Stack {
 			value: authHandler.functionName,
 			exportName: `${config.testScenario}-LambdaFunctionName`,
 		});
+		if (separateHandlers.length) {
+			// Read by scripts/deploy-lambda.ts to update the function on each
+			// cache behavior: a JSON object of path pattern to function name.
+			new CfnOutput(this, 'SeparateHandlerFunctions', {
+				value: JSON.stringify(
+					Object.fromEntries(
+						separateHandlers.map((h) => [h.pathPattern, h.functionName]),
+					),
+				),
+			});
+		}
 		new CfnOutput(this, 'StackName', {
 			value: this.stackName,
 		});

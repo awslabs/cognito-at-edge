@@ -1,4 +1,8 @@
-import type { CloudFrontRequestEvent, Context } from 'aws-lambda';
+import type {
+	CloudFrontRequestEvent,
+	CloudFrontRequestResult,
+	Context,
+} from 'aws-lambda';
 import {
 	SSMClient,
 	GetParameterCommand,
@@ -12,25 +16,45 @@ import type { DerivedAuthenticatorParams } from './TestScenarioStack';
 const ssm = new SSMClient({ region: 'us-east-1' });
 
 /**
- * Lambda@Edge authentication handler.
+ * Wrap an Authenticator method as a Lambda@Edge handler. Any error returns a
+ * 401 instead of failing the viewer request.
  */
-export const handler = async (
-	event: CloudFrontRequestEvent,
-	context: Context,
-) => {
-	try {
-		const authenticator = await getAuthenticatorPromise(
-			context.invokedFunctionArn,
-		);
-		return await authenticator.handle(event);
-	} catch (error) {
-		console.error(error);
-		return {
-			body: '<h1>Unauthorized</h1>',
-			status: '401',
-		};
-	}
-};
+const edgeHandler =
+	(
+		run: (
+			authenticator: Authenticator,
+			event: CloudFrontRequestEvent,
+		) => Promise<CloudFrontRequestResult>,
+	) =>
+	async (event: CloudFrontRequestEvent, context: Context) => {
+		try {
+			const authenticator = await getAuthenticatorPromise(
+				context.invokedFunctionArn,
+			);
+			return await run(authenticator, event);
+		} catch (error) {
+			console.error(error);
+			return {
+				body: '<h1>Unauthorized</h1>',
+				status: '401',
+			};
+		}
+	};
+
+/** Lambda@Edge authentication handler, on every scenario's default behavior. */
+export const handler = edgeHandler((a, event) => a.handle(event));
+
+// The separate handlers (TestScenarioProps.separateHandlers). The export names
+// match the SeparateHandler values, which TestScenarioStack uses as the
+// functions' handler names.
+export const handleSignIn = edgeHandler((a, event) => a.handleSignIn(event));
+export const handleParseAuth = edgeHandler((a, event) =>
+	a.handleParseAuth(event),
+);
+export const handleRefreshToken = edgeHandler((a, event) =>
+	a.handleRefreshToken(event),
+);
+export const handleSignOut = edgeHandler((a, event) => a.handleSignOut(event));
 
 /**
  * Build the Authenticator for this function's scenario. The authenticator
@@ -47,10 +71,13 @@ const getAuthenticatorPromise = (() => {
 	return (functionArn: string): Promise<Authenticator> => {
 		if (!authenticatorPromise) {
 			// Lambda@Edge ARNs include a region prefix (e.g. "us-east-1.FnName"),
-			// strip it to match the function and SSM parameter names.
+			// strip it to match the function names.
 			const functionName = functionArn.split(':')[6].split('.')[1];
-			const scenario = SCENARIOS.find(
-				(s) => edgeFunctionName(s.testScenario) === functionName,
+			const scenario = SCENARIOS.find((s) =>
+				[undefined, ...Object.values(s.separateHandlers ?? {})].some(
+					(handler) =>
+						edgeFunctionName(s.testScenario, handler) === functionName,
+				),
 			);
 			if (!scenario) {
 				return Promise.reject(
@@ -60,7 +87,8 @@ const getAuthenticatorPromise = (() => {
 			authenticatorPromise = ssm
 				.send(
 					new GetParameterCommand({
-						Name: `/${functionName}/config`,
+						// One parameter per scenario, shared by its functions.
+						Name: `/${edgeFunctionName(scenario.testScenario)}/config`,
 					}),
 				)
 				.then((resp: GetParameterCommandOutput) => {

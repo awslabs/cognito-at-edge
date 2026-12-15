@@ -1,5 +1,7 @@
 /**
- * Deploys the Lambda@Edge function code and updates CloudFront distributions.
+ * Deploys the Lambda@Edge function code and updates CloudFront distributions:
+ * the function on the default cache behavior, and for scenarios with
+ * separate handlers, the function on each of their cache behaviors.
  *
  * This script replaces `cdk deploy` for CI, requiring only:
  *   - lambda:UpdateFunctionCode
@@ -36,6 +38,10 @@ import {
 	UpdateDistributionCommand,
 	GetDistributionCommand,
 } from '@aws-sdk/client-cloudfront';
+import type {
+	CacheBehavior,
+	DefaultCacheBehavior,
+} from '@aws-sdk/client-cloudfront';
 import { SCENARIOS, getStackOutputs } from './lib/stack-outputs.ts';
 
 const REGION = 'us-east-1';
@@ -44,8 +50,9 @@ const cloudfront = new CloudFrontClient({ region: REGION });
 
 /** Bundle the Lambda function using esbuild (same as CDK's NodejsFunction). */
 function bundleLambda(): Buffer {
-	// The file must be index.js: NodejsFunction sets the handler to
-	// `index.handler`. A fresh directory per run, because `zip` adds to an
+	// The file must be index.js: NodejsFunction sets each function's handler
+	// to `index.<export>` (`index.handler`, `index.handleSignIn`, ...). A fresh
+	// directory per run, because `zip` adds to an
 	// existing archive instead of replacing it.
 	const dir = mkdtempSync(join(tmpdir(), 'cognito-at-edge-lambda-'));
 	const outfile = join(dir, 'index.js');
@@ -100,9 +107,15 @@ async function updateLambdaFunction(
 	return versionArn;
 }
 
+/**
+ * Point the viewer-request association of the default cache behavior at
+ * `defaultLambdaArn`, and of each other behavior at the ARN for its path
+ * pattern in `behaviorLambdaArns`, in a single distribution update.
+ */
 async function updateDistribution(
 	distributionId: string,
-	newLambdaArn: string,
+	defaultLambdaArn: string,
+	behaviorLambdaArns: Record<string, string>,
 	label: string,
 ): Promise<void> {
 	console.log(`[${label}] Updating distribution: ${distributionId}`);
@@ -115,20 +128,20 @@ async function updateDistribution(
 	const etag = configResult.ETag;
 	if (!config || !etag) throw new Error('Failed to get distribution config');
 
-	// Update the Lambda@Edge association in the default cache behavior
-	const lambdaAssociations =
-		config.DefaultCacheBehavior?.LambdaFunctionAssociations;
-	if (!lambdaAssociations?.Items?.length) {
-		throw new Error('No Lambda@Edge associations found on default behavior');
-	}
-
-	const viewerRequestAssoc = lambdaAssociations.Items.find(
-		(a) => a.EventType === 'viewer-request',
+	setViewerRequestLambda(
+		config.DefaultCacheBehavior,
+		defaultLambdaArn,
+		'default',
 	);
-	if (!viewerRequestAssoc) {
-		throw new Error('No viewer-request Lambda association found');
+	for (const [pathPattern, lambdaArn] of Object.entries(behaviorLambdaArns)) {
+		const behavior = config.CacheBehaviors?.Items?.find(
+			(b) => b.PathPattern === pathPattern,
+		);
+		if (!behavior) {
+			throw new Error(`No cache behavior found for ${pathPattern}`);
+		}
+		setViewerRequestLambda(behavior, lambdaArn, pathPattern);
 	}
-	viewerRequestAssoc.LambdaFunctionARN = newLambdaArn;
 
 	await cloudfront.send(
 		new UpdateDistributionCommand({
@@ -142,6 +155,22 @@ async function updateDistribution(
 		`[${label}] Distribution update initiated, waiting for deployment...`,
 	);
 	await waitForDeployment(distributionId, label);
+}
+
+function setViewerRequestLambda(
+	behavior: CacheBehavior | DefaultCacheBehavior | undefined,
+	lambdaArn: string,
+	name: string,
+): void {
+	const viewerRequestAssoc = behavior?.LambdaFunctionAssociations?.Items?.find(
+		(a) => a.EventType === 'viewer-request',
+	);
+	if (!viewerRequestAssoc) {
+		throw new Error(
+			`No viewer-request Lambda association found on the ${name} behavior`,
+		);
+	}
+	viewerRequestAssoc.LambdaFunctionARN = lambdaArn;
 }
 
 async function waitForDeployment(
@@ -194,13 +223,39 @@ async function main() {
 				console.warn(`[${label}] Could not resolve outputs, skipping`);
 				return;
 			}
+			// A stack deployed before the scenario got (all) its separate
+			// handlers has no cache behavior for the missing paths, so the
+			// default behavior's handle() would answer them and the tests
+			// would not exercise the separate handlers.
+			const missing = scenario.separateHandlerPaths.filter(
+				(p) => !(p in stack.SeparateHandlerFunctions),
+			);
+			if (missing.length) {
+				throw new Error(
+					`[${label}] ${scenario.stackName} has no function for ${missing.join(', ')}: run npx cdk deploy ${scenario.stackName}`,
+				);
+			}
 
-			const versionArn = await updateLambdaFunction(
-				stack.LambdaFunctionName,
-				zipBuffer,
+			// All of a stack's functions run the same bundle (function.ts),
+			// each with its own handler export.
+			const [versionArn, ...behaviorVersionArns] = await Promise.all(
+				[
+					stack.LambdaFunctionName,
+					...Object.values(stack.SeparateHandlerFunctions),
+				].map((fnName) => updateLambdaFunction(fnName, zipBuffer, label)),
+			);
+			const behaviorLambdaArns = Object.fromEntries(
+				Object.keys(stack.SeparateHandlerFunctions).map((pathPattern, i) => [
+					pathPattern,
+					behaviorVersionArns[i],
+				]),
+			);
+			await updateDistribution(
+				stack.DistributionId,
+				versionArn,
+				behaviorLambdaArns,
 				label,
 			);
-			await updateDistribution(stack.DistributionId, versionArn, label);
 			console.log(`[${label}] Done`);
 		}),
 	);

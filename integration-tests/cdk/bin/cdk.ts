@@ -19,5 +19,5 @@ new CiRoleStack(app, 'CognitoAtEdge-CiRole', {
 	githubOrg: 'awslabs',
 	githubRepo: 'cognito-at-edge',
 	githubEnvironment: 'integration-tests',
-	edgeFunctions: testStacks.map((stack) => stack.edgeFunction),
+	edgeFunctions: testStacks.flatMap((stack) => stack.edgeFunctions),
 });
