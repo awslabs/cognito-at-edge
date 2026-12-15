@@ -13,7 +13,7 @@ import {
 } from 'aws-cdk-lib/aws-iam';
 import { IFunction } from 'aws-cdk-lib/aws-lambda';
 import { Construct } from 'constructs';
-import { STACK_NAME_PREFIX } from './TestScenarioStack';
+import { STACK_NAME_PREFIX } from './environment';
 
 export interface CiRoleStackProps extends cdk.StackProps {
 	/** GitHub org or user that owns the repo (e.g. 'awslabs'). */

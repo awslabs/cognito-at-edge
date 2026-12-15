@@ -22,7 +22,7 @@ import { CfnOutput } from 'aws-cdk-lib';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
-import { TEST_ENV } from './environment';
+import { TEST_ENV, TestScenarioStackName } from './environment';
 import { AuthenticatorParams } from '../../../dist';
 
 /** AuthenticatorParams fields derived from CDK resources at deploy time */
@@ -32,15 +32,6 @@ type DerivedAuthenticatorParams =
 	| 'userPoolAppId'
 	| 'userPoolAppSecret'
 	| 'userPoolDomain';
-
-/**
- * Prefix of every test scenario stack name. The deploy:test and destroy:test
- * scripts and the CI role's CloudFormation permission match on it, and it
- * keeps the test stacks apart from the CI role stack (`CognitoAtEdge-CiRole`).
- */
-export const STACK_NAME_PREFIX = 'CognitoAtEdgeTest-';
-
-export type TestScenarioStackName = `${typeof STACK_NAME_PREFIX}${string}`;
 
 export interface TestScenarioProps {
 	/** Unique name for the CloudFormation stack */
