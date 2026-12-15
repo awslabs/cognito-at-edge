@@ -32,10 +32,7 @@ import { AuthenticatorParams } from '../../../dist';
 
 /** Authenticator methods that a scenario can put on their own cache behavior */
 export type SeparateHandler =
-	| 'handleSignIn'
-	| 'handleParseAuth'
-	| 'handleRefreshToken'
-	| 'handleSignOut';
+	'handleSignIn' | 'handleParseAuth' | 'handleRefreshToken' | 'handleSignOut';
 
 /**
  * AuthenticatorParams fields derived from CDK resources at deploy time. The
