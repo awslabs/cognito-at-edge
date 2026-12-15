@@ -51,7 +51,7 @@ const getAuthenticatorPromise = (() => {
 					const config = JSON.parse(
 						resp.Parameter?.Value || '{}',
 					) as AuthenticatorParams;
-					console.info(config);
+					console.info(redactSecrets(config));
 					return new Authenticator({
 						...config,
 						logLevel: 'debug',
@@ -61,3 +61,24 @@ const getAuthenticatorPromise = (() => {
 		return authenticatorPromise;
 	};
 })();
+
+const REDACTED = '*****';
+
+/**
+ * Copy of the config with its secrets replaced, for logging. Leaves the
+ * config passed to Authenticator unchanged.
+ */
+function redactSecrets(config: AuthenticatorParams): AuthenticatorParams {
+	return {
+		...config,
+		...(config.userPoolAppSecret !== undefined && {
+			userPoolAppSecret: REDACTED,
+		}),
+		...(config.csrfProtection && {
+			csrfProtection: {
+				...config.csrfProtection,
+				nonceSigningSecret: REDACTED,
+			},
+		}),
+	};
+}
