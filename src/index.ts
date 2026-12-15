@@ -589,7 +589,9 @@ export class Authenticator {
 	 * callback (observed, not documented; see #162): a raw path's `&`, `+` or
 	 * percent-escapes would change it. When CSRF protection is enabled, it holds
 	 * a JSON object with the redirect uri and the nonce; otherwise, it holds the
-	 * path to return to.
+	 * path to return to. Without CSRF protection, anyone can set state, so a path
+	 * that doesn't start with `/` or contains control characters is replaced by
+	 * `/`.
 	 * @param {string} state
 	 * @returns {string}
 	 */
@@ -607,10 +609,21 @@ export class Authenticator {
 		// Up to 1.5.5, state held the return path itself: request.uri, which
 		// always starts with `/`, a character base64url never contains, plus the
 		// query string. Accept it for logins started before the upgrade.
-		if (!state || state.startsWith('/')) {
-			return state;
+		let redirectPath = '';
+		if (typeof state === 'string' && state.startsWith('/')) {
+			redirectPath = state;
+		} else if (typeof state === 'string' && /^[A-Za-z0-9_-]+$/.test(state)) {
+			redirectPath = Buffer.from(urlSafe.parse(state), 'base64').toString();
 		}
-		return Buffer.from(urlSafe.parse(state), 'base64').toString();
+		// eslint-disable-next-line no-control-regex
+		if (!redirectPath.startsWith('/') || /[\x00-\x1f\x7f]/.test(redirectPath)) {
+			this._logger.debug({
+				msg: 'Invalid state param, redirecting to /',
+				state,
+			});
+			return '/';
+		}
+		return redirectPath;
 	}
 
 	async _revokeTokens(tokens: Tokens) {
