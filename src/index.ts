@@ -584,10 +584,12 @@ export class Authenticator {
 	}
 
 	/**
-	 * Extracts the redirect uri from the state param. When CSRF protection is
-	 * enabled, redirect uri is encoded inside state along with other data. So, it
-	 * needs to be base64 decoded. When CSRF is not enabled, state can be used
-	 * directly.
+	 * Extracts the redirect uri from the state param. State is base64url encoded
+	 * when it is created, because the classic hosted UI decodes it before the
+	 * callback (observed, not documented; see #162): a raw path's `&`, `+` or
+	 * percent-escapes would change it. When CSRF protection is enabled, it holds
+	 * a JSON object with the redirect uri and the nonce; otherwise, it holds the
+	 * path to return to.
 	 * @param {string} state
 	 * @returns {string}
 	 */
@@ -602,7 +604,13 @@ export class Authenticator {
 			});
 			return parsedState.redirect_uri;
 		}
-		return state;
+		// Up to 1.5.5, state held the return path itself: request.uri, which
+		// always starts with `/`, a character base64url never contains, plus the
+		// query string. Accept it for logins started before the upgrade.
+		if (!state || state.startsWith('/')) {
+			return state;
+		}
+		return Buffer.from(urlSafe.parse(state), 'base64').toString();
 	}
 
 	async _revokeTokens(tokens: Tokens) {
@@ -763,18 +771,21 @@ export class Authenticator {
 	): CloudFrontResultResponse {
 		let redirectPath = request.uri;
 		if (request.querystring && request.querystring !== '') {
-			// No manual encoding here: `state` is encoded once by URLSearchParams below.
 			redirectPath += '?' + request.querystring;
 		}
 
 		let csrfTokens: CSRFTokens = {};
-		let state: string | undefined = redirectPath;
+		let state: string | undefined;
 		if (this._csrfProtection) {
 			csrfTokens = generateCSRFTokens(
 				redirectURI,
 				this._csrfProtection.nonceSigningSecret,
 			);
 			state = csrfTokens.state;
+		} else {
+			// base64url, so that the classic hosted UI decoding state before the
+			// callback cannot change it (see _getRedirectUriFromState).
+			state = urlSafe.stringify(Buffer.from(redirectPath).toString('base64'));
 		}
 
 		const params = new URLSearchParams({
