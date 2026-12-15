@@ -23,7 +23,7 @@
  */
 import { BrowserContext } from '@playwright/test';
 import { test, expect } from '../fixtures';
-import { getAuthCookies } from '../utils/cookie-helpers';
+import { getAuthCookies, getLiveCookies } from '../utils/cookie-helpers';
 import { describeSessionTests } from './session-tests';
 import {
 	decodeCsrfState,
@@ -39,7 +39,7 @@ type CsrfCookieSuffix = (typeof CSRF_COOKIE_SUFFIXES)[number];
 
 /** The CSRF cookies in the browser, by suffix. */
 async function getCsrfCookies(context: BrowserContext, url: string) {
-	const cookies = await context.cookies(url);
+	const cookies = await getLiveCookies(context, url);
 	return Object.fromEntries(
 		CSRF_COOKIE_SUFFIXES.flatMap((suffix) => {
 			const cookie = cookies.find(
