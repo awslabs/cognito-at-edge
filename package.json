@@ -39,7 +39,7 @@
 		"@aws-sdk/client-cognito-identity-provider": "^3.988.0",
 		"@aws-sdk/client-lambda": "^3.988.0",
 		"@aws-sdk/client-ssm": "^3.988.0",
-		"@eslint/js": "^9.39.2",
+		"@eslint/js": "^10.0.1",
 		"@playwright/test": "^1.58.2",
 		"@types/aws-lambda": "^8.10.160",
 		"@types/jest": "^30.0.0",
