@@ -20,6 +20,17 @@ function getBaseURL(scenario: string): string | undefined {
 }
 
 /**
+ * Browsers every scenario runs in, with the device each one emulates. Project
+ * names are `<testScenario>-<name>`, so `--project 'basic-auth-*'` selects one
+ * scenario and `--project '*-webkit'` one browser.
+ */
+const BROWSERS = [
+	{ name: 'chromium', device: 'Desktop Chrome' },
+	{ name: 'firefox', device: 'Desktop Firefox' },
+	{ name: 'webkit', device: 'Desktop Safari' },
+] as const;
+
+/**
  * Playwright configuration for cognito-at-edge integration tests.
  * See https://playwright.dev/docs/test-configuration
  */
@@ -61,13 +72,18 @@ export default defineConfig({
 		video: process.env.CI ? 'off' : 'retain-on-failure',
 	},
 
-	// One project per scenario, running playwright/tests/<testScenario>.spec.ts
-	projects: SCENARIOS.map(({ testScenario }) => ({
-		name: testScenario,
-		testMatch: `**/${testScenario}.spec.ts`,
-		use: {
-			...devices['Desktop Chrome'],
-			baseURL: getBaseURL(testScenario),
-		},
-	})),
+	// One project per scenario and browser, running
+	// playwright/tests/<testScenario>.spec.ts. The fixtures read the scenario
+	// from `metadata`, since the project name also contains the browser.
+	projects: SCENARIOS.flatMap(({ testScenario }) =>
+		BROWSERS.map(({ name, device }) => ({
+			name: `${testScenario}-${name}`,
+			testMatch: `**/${testScenario}.spec.ts`,
+			metadata: { scenario: testScenario },
+			use: {
+				...devices[device],
+				baseURL: getBaseURL(testScenario),
+			},
+		})),
+	),
 });

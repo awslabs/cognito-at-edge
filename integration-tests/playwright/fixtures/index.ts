@@ -47,16 +47,28 @@ function getScenarioData(scenario: string): ScenarioData {
 }
 
 /**
- * Extended test fixture that provides infrastructure and user info
- * based on the current Playwright project name (basic-auth or client-secret).
+ * Extended test fixture that provides infrastructure and user info for the
+ * current project's scenario. Each scenario runs in several browsers, so the
+ * project name is `<testScenario>-<browser>` and the scenario comes from the
+ * project's metadata (set in playwright.config.ts).
  */
 export const test = base.extend<{
+	scenario: string;
 	infrastructure: InfrastructureInfo;
 	testUser: TestUser;
 }>({
 	// eslint-disable-next-line no-empty-pattern
-	infrastructure: async ({}, use, testInfo) => {
-		const scenario = testInfo.project.name;
+	scenario: async ({}, use, testInfo) => {
+		const scenario: unknown = testInfo.project.metadata.scenario;
+		if (typeof scenario !== 'string') {
+			throw new Error(
+				`Project "${testInfo.project.name}" has no scenario in its metadata`,
+			);
+		}
+		await use(scenario);
+	},
+
+	infrastructure: async ({ scenario }, use) => {
 		const data = getScenarioData(scenario);
 		await use({
 			distributionUrl: data.distributionUrl,
@@ -66,9 +78,11 @@ export const test = base.extend<{
 		});
 	},
 
-	// eslint-disable-next-line no-empty-pattern
-	testUser: async ({}, use, testInfo) => {
-		const scenario = testInfo.project.name;
+	// Every project of a scenario, in every browser, logs in as this one user,
+	// in parallel when run locally. That is safe: each test logs in from its
+	// own browser context and gets its own refresh token, and logout revokes
+	// only that token (/oauth2/revoke), not the user's other sessions.
+	testUser: async ({ scenario }, use) => {
 		const data = getScenarioData(scenario);
 		await use({
 			username: data.user.username,
