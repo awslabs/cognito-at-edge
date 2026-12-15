@@ -91,10 +91,9 @@ export function describeSessionTests(): void {
 			page,
 			infrastructure,
 			testUser,
-		}, testInfo) => {
-			const scenario = SCENARIOS.find(
-				(s) => s.testScenario === testInfo.project.name,
-			);
+			scenario: scenarioName,
+		}) => {
+			const scenario = SCENARIOS.find((s) => s.testScenario === scenarioName);
 			// Known bug: the classic hosted UI decodes `state` in the callback,
 			// so the `&` in the original query string splits it and only `?x=1`
 			// comes back. Managed login returns `state` unchanged, and with

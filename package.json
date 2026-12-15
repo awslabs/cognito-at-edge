@@ -19,7 +19,7 @@
 		"lint": "eslint --cache .",
 		"test": "jest --coverage",
 		"test:integration": "playwright test",
-		"test:integration:setup": "playwright install chromium && node --experimental-strip-types integration-tests/scripts/create-test-users.ts",
+		"test:integration:setup": "playwright install chromium firefox webkit && node --experimental-strip-types integration-tests/scripts/create-test-users.ts",
 		"test:integration:teardown": "node --experimental-strip-types integration-tests/scripts/delete-test-users.ts",
 		"test:integration:headed": "playwright test --headed",
 		"test:integration:ui": "playwright test --ui",

@@ -22,6 +22,8 @@ Current:
 
 Every scenario also tests refreshing the session when the id token is invalid and returning to a deep link (path and query string) after login, and that logout clears the cookies and revokes the refresh token (`playwright/tests/session-tests.ts`). Logout is tested with and without an app client secret, because revoking the refresh token takes a different request in each case.
 
+Every scenario runs in Chromium, Firefox and WebKit, emulating the `Desktop Chrome`, `Desktop Firefox` and `Desktop Safari` devices. Playwright's WebKit is close to Safari's engine but is not Safari, so it catches most Safari cookie and redirect differences, not all of them.
+
 Planned:
 
 - Cookie settings variations
@@ -30,7 +32,7 @@ Planned:
 ### Adding a Test Scenario
 
 1. Add an entry to `SCENARIOS` in `scenarios.ts`. The CDK app, the scripts, `playwright.config.ts` and the Lambda@Edge handler all read this list. The stack name must start with `CognitoAtEdgeTest-` (`STACK_NAME_PREFIX` in `cdk/lib/environment.ts`); the type of `stackName` enforces it.
-2. Add the tests as `playwright/tests/<testScenario>.spec.ts`. Playwright creates one project per scenario and runs that file against its distribution.
+2. Add the tests as `playwright/tests/<testScenario>.spec.ts`. Playwright creates one project per scenario and browser, named `<testScenario>-<browser>` (for example `basic-auth-webkit`), and runs that file against the scenario's distribution. Tests get the scenario name from the `scenario` fixture, not from the project name. To mark a test as failing in one browser only, use the `browserName` fixture: `test.fail(browserName === 'webkit', '<reason and issue link>')`.
 3. Deploy the new stack with `npm run deploy:test`. Later changes to the scenario's `authenticatorParams` only need `npm run deploy:test:lambda`, which CI runs, because the handler bundles them (see [Lambda@Edge Configuration](#lambdaedge-configuration)). Changes that touch the stack's resources need `npm run deploy:test`: the other fields, such as `generateAppClientSecret` or `managedLogin`, and `parseAuthPath`, which also sets the app client's callback URL.
 4. Redeploy the CI role so it can update the new Lambda@Edge functions: `npx cdk deploy CognitoAtEdge-CiRole`, with the same administrator credentials as in [One-Time Setup](#one-time-setup). Until then, CI runs fail with an access denied error on the new functions.
 
@@ -41,6 +43,7 @@ Planned:
 - Node.js 22.6+ (the scripts run TypeScript with `--experimental-strip-types`; CI uses Node.js 24)
 - AWS credentials for a test account, in any form the AWS CLI and SDK pick up (profile, environment variables, SSO)
 - The `zip` command (`deploy:test:lambda` packages the bundle with it)
+- The system libraries Playwright's browsers need. On Ubuntu and Debian, install them once with `sudo npx playwright install-deps chromium firefox webkit`; Playwright prints the missing ones when it installs the browsers. Other Linux distributions, such as Amazon Linux, can run Chromium and Firefox but usually not WebKit: run the WebKit projects in CI, or in the Playwright Docker image (see [Run Tests](#5-run-tests)). There, `npm run test:integration:setup` prints a "Host system is missing dependencies to run browsers" warning with an `apt-get` command. It is expected and needs no fix: the missing libraries are WebKit's, and Playwright's WebKit build also needs a newer glibc than Amazon Linux 2023 has (2.38, against 2.34), so installing packages would not make it run. The setup still succeeds.
 
 ### 1. Install Dependencies
 
@@ -89,7 +92,7 @@ This builds the library, bundles the Lambda function, updates the code, publishe
 npm run test:integration:setup
 ```
 
-This installs Playwright browsers and creates temporary Cognito users, writing credentials to `integration-tests/test-environment.json`.
+This installs the Chromium, Firefox and WebKit builds Playwright uses (without system libraries, see [Prerequisites](#prerequisites)) and creates temporary Cognito users, writing credentials to `integration-tests/test-environment.json`.
 
 ### 5. Run Tests
 
@@ -102,6 +105,22 @@ npm run test:integration:headed
 
 # Run Playwright UI mode
 npm run test:integration:ui
+
+# Run one scenario in every browser, one browser for every scenario, or one of each
+npm run test:integration -- --project 'basic-auth-*'
+npm run test:integration -- --project '*-webkit'
+npm run test:integration -- --project basic-auth-webkit
+```
+
+Locally, all projects run in parallel, including the same scenario in different browsers. They share one test user per scenario, which is safe: each test logs in from its own browser context and gets its own refresh token, and logout revokes only that token.
+
+If WebKit cannot run on your machine, run the tests in the Playwright Docker image matching the `@playwright/test` version in `package-lock.json`. The tests only need `test-environment.json`, not AWS credentials, so create the users on the host first:
+
+```bash
+npm run test:integration:setup
+docker run --rm --ipc=host -v "$PWD":/work -w /work \
+  mcr.microsoft.com/playwright:v<version>-noble \
+  npx playwright test --project '*-webkit'
 ```
 
 ### 6. Cleanup
@@ -156,7 +175,7 @@ While the label is on, every push starts a new run that waits for approval again
 2. Assume the CI role via AWS OIDC (no long-lived credentials in GitHub).
 3. Deploy Lambda code with `npm run deploy:test:lambda`. This uses `scripts/deploy-lambda.ts` to update the Lambda + CloudFront directly via the AWS SDK, avoiding a full `npx cdk deploy` in CI. See [SDK-Based Lambda Deploy](#sdk-based-lambda-deploy) for the IAM permissions this requires.
 4. Create temporary Cognito users with `npm run test:integration:setup`.
-5. Run Playwright tests with `npm run test:integration`.
+5. Run Playwright tests with `npm run test:integration`: every scenario in Chromium, Firefox and WebKit, one test at a time (`workers: 1` on CI). The browsers and their system libraries are installed before the job gets AWS credentials (`npx playwright install --with-deps`).
 6. Delete temporary users with `npm run test:integration:teardown` (always runs, even on test failure).
 7. Upload the Playwright HTML report (with failure screenshots) and `test-results.json` as the `integration-test-results` artifact, kept 3 days. On this public repository any signed-in GitHub user can download it, so the tests keep passwords and tokens out of it:
    - Playwright traces and videos, which record form input and network traffic, are turned off when `CI` is set.
