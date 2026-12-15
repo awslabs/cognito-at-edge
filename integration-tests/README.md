@@ -168,7 +168,14 @@ Runs share the test stacks, so the test job never runs two at once. It uses job-
 
 ### One-Time Setup
 
-1. **Deploy the CI role** with credentials that can create IAM resources in the test account:
+Do these steps in order. The environment's protection rules must exist before the role does: a job that references a missing environment creates it with no protection rules, and anyone who can push a workflow to this repository could then assume the role (its name, `CognitoAtEdgeTest-CiRole`, is fixed, and the account ID is visible in the Cognito domain prefix).
+
+1. **Create and protect the GitHub Environment**: Settings → Environments → New environment, named `integration-tests`:
+   - **Required reviewers**: the maintainers team. Enable **Prevent self-review** so whoever triggered a run cannot approve it.
+   - **Allow administrators to bypass configured protection rules**: turn this off. GitHub enables it by default, and it would let a repository admin start a run without anyone else's approval.
+   - **Deployment branches and tags**: selected branches and tags, with the rules `main`, `integ/*` and `refs/pull/*/merge`. GitHub matches these rules against the run's `GITHUB_REF`, which is `refs/pull/<number>/merge` for PR runs. Fork PR runs also match the last rule, but they never get an OIDC token and the job skips them.
+
+2. **Deploy the CI role** with credentials that can create IAM resources in the test account:
 
    ```bash
    npx cdk deploy CognitoAtEdge-CiRole
@@ -178,13 +185,11 @@ Runs share the test stacks, so the test job never runs two at once. It uses job-
 
    The role trusts only jobs from `awslabs/cognito-at-edge` that reference the `integration-tests` environment. Its permissions are limited to reading the `CognitoAtEdgeTest-*` stacks, updating the Lambda@Edge function of each test stack by exact ARN, updating distributions tagged `Project=CognitoAtEdgeTest`, listing user pools, and managing users in user pools tagged `Project=CognitoAtEdgeTest`.
 
-2. **Create the GitHub Environment**: Settings → Environments → New environment, named `integration-tests`:
-   - **Required reviewers**: the maintainers team. Enable **Prevent self-review** so whoever triggered a run cannot approve it.
-   - **Allow administrators to bypass configured protection rules**: turn this off. GitHub enables it by default, and it would let a repository admin start a run without anyone else's approval.
-   - **Deployment branches and tags**: selected branches and tags, with the rules `main`, `integ/*` and `refs/pull/*/merge`. GitHub matches these rules against the run's `GITHUB_REF`, which is `refs/pull/<number>/merge` for PR runs. Fork PR runs also match the last rule, but they never get an OIDC token and the job skips them.
-   - **Environment variable** `AWS_ROLE_ARN`: the `RoleArn` output from step 1. The role ARN is not a secret.
+3. **Set the environment variable** `AWS_ROLE_ARN` on the `integration-tests` environment to the `RoleArn` output from step 2. The role ARN is not a secret.
 
-3. **Create the label** `run-integration-tests` (Issues → Labels).
+4. **Create the label** `run-integration-tests` (Issues → Labels).
+
+> **Warning**: delete the CI role stack (`npx cdk destroy --exclusively CognitoAtEdge-CiRole`) before you delete or rename the `integration-tests` environment. The role trusts any job that references an environment with that name, and the next job that references the missing environment recreates it without protection rules. To set the environment up again, follow these steps from step 1.
 
 ## Architecture
 
