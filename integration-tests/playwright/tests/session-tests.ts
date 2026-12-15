@@ -92,15 +92,21 @@ export function describeSessionTests(): void {
 			infrastructure,
 			testUser,
 		}, testInfo) => {
-			// Known bug: the classic hosted UI decodes `state` in the callback,
-			// so the `&` in the original query string splits it and only `?x=1`
-			// comes back. Managed login returns `state` unchanged.
-			// https://github.com/awslabs/cognito-at-edge/issues/162. Remove the
-			// lines below once that issue is fixed.
 			const scenario = SCENARIOS.find(
 				(s) => s.testScenario === testInfo.project.name,
 			);
-			test.fail(!scenario?.managedLogin);
+			// Known bug: the classic hosted UI decodes `state` in the callback,
+			// so the `&` in the original query string splits it and only `?x=1`
+			// comes back. Managed login returns `state` unchanged, and with
+			// csrfProtection `state` is base64url, which decoding leaves intact.
+			// https://github.com/awslabs/cognito-at-edge/issues/162. Remove this
+			// line once that issue is fixed.
+			test.fail(!scenario?.managedLogin && !scenario?.csrfProtection);
+			// Known bug: with csrfProtection, `state` holds the callback URL
+			// instead of the requested path, so login ends on
+			// `/https://<domain>`. https://github.com/awslabs/cognito-at-edge/issues/108.
+			// Remove this line once that issue is fixed.
+			test.fail(!!scenario?.csrfProtection);
 
 			await loginAt(page, infrastructure, testUser, '/index.html?x=1&y=two');
 

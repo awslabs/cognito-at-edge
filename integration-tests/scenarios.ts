@@ -53,4 +53,18 @@ export const SCENARIOS: TestScenarioProps[] = [
 			},
 		},
 	},
+	{
+		// Same settings as basic-auth, plus csrfProtection. The stack generates
+		// the nonceSigningSecret (see TestScenarioStack).
+		stackName: 'CognitoAtEdgeTest-CsrfProtection',
+		testScenario: 'csrf-protection',
+		generateAppClientSecret: false,
+		csrfProtection: true,
+		authenticatorParams: {
+			logoutConfiguration: {
+				logoutUri: '/logout',
+				logoutRedirectUri: '/',
+			},
+		},
+	},
 ];

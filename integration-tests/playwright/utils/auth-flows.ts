@@ -73,3 +73,88 @@ export function setCookieNames(response: APIResponse): string[] {
 		.filter((h) => h.name.toLowerCase() === 'set-cookie')
 		.map((h) => h.value.split('=')[0]);
 }
+
+/**
+ * Open `path` on the distribution and log in, but stop before the browser
+ * follows Cognito's redirect back to the distribution. Returns that callback
+ * URL (with `code` and `state`), so a test can send the callback itself, with
+ * whatever changes it needs. The browser keeps the cookies set before login.
+ *
+ * Playwright doesn't route the targets of redirects, so this intercepts the
+ * login form POST to Cognito instead and fetches it without following its
+ * redirect. Written for the classic hosted UI, whose form POSTs to `/login`
+ * and gets a 302 to the callback; not tried with managed login.
+ */
+export async function loginUntilCallback(
+	page: Page,
+	infrastructure: InfrastructureInfo,
+	testUser: TestUser,
+	path = '/',
+): Promise<URL> {
+	let resolveCallback!: (url: URL) => void;
+	let rejectCallback!: (error: unknown) => void;
+	const callback = new Promise<URL>((resolve, reject) => {
+		resolveCallback = resolve;
+		rejectCallback = reject;
+	});
+	// It can reject while login() is still running; the race below reports it.
+	callback.catch(() => undefined);
+	await page.route(
+		(url) =>
+			url.hostname.endsWith('.amazoncognito.com') && url.pathname === '/login',
+		async (route) => {
+			if (route.request().method() !== 'POST') return route.continue();
+			try {
+				const response = await route.fetch({ maxRedirects: 0 });
+				const location = response.headers().location;
+				if (response.status() !== 302 || !location) {
+					throw new Error(
+						`Expected Cognito to answer the login POST with a 302, got ${response.status()} (Location: ${location})`,
+					);
+				}
+				resolveCallback(new URL(location));
+				await route.fulfill({ status: 200, body: 'Callback captured' });
+			} catch (error) {
+				rejectCallback(error);
+				await route.abort().catch(() => undefined);
+			}
+		},
+	);
+
+	await page.goto(`${infrastructure.distributionUrl}${path}`, {
+		waitUntil: 'domcontentloaded',
+	});
+	await new CognitoLoginPage(page).login(testUser.username, testUser.password);
+
+	// Fail with a clear message, instead of at the test timeout, if the login
+	// POST never reaches the route.
+	let timer: NodeJS.Timeout | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => {
+			reject(new Error('Timed out waiting for the login POST to Cognito'));
+		}, 30000);
+	});
+	try {
+		const url = await Promise.race([callback, timeout]);
+		expect(url.origin).toBe(infrastructure.distributionUrl);
+		return url;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** Decode a `state` parameter as cognito-at-edge encodes it with CSRF protection on. */
+export function decodeCsrfState(state: string): {
+	nonce?: string;
+	redirect_uri?: string;
+} {
+	return JSON.parse(Buffer.from(state, 'base64url').toString()) as {
+		nonce?: string;
+		redirect_uri?: string;
+	};
+}
+
+/** Encode a `state` parameter the way cognito-at-edge does with CSRF protection on. */
+export function encodeCsrfState(state: object): string {
+	return Buffer.from(JSON.stringify(state)).toString('base64url');
+}
