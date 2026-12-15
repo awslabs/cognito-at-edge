@@ -73,6 +73,7 @@ const getAuthenticatorPromise = (() => {
 						userPoolAppId,
 						userPoolAppSecret,
 						userPoolDomain,
+						csrfProtection,
 					} = JSON.parse(resp.Parameter?.Value || '{}') as Pick<
 						AuthenticatorParams,
 						DerivedAuthenticatorParams
@@ -84,6 +85,7 @@ const getAuthenticatorPromise = (() => {
 						userPoolAppId,
 						userPoolAppSecret,
 						userPoolDomain,
+						csrfProtection,
 					};
 					console.info(redactSecrets(config));
 					return new Authenticator({
