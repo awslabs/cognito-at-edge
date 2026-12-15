@@ -46,6 +46,8 @@ Looking at the existing issues is a great way to find something to contribute on
 
 ### Setting up for local development
 
+You need Node.js 22.22.1 or later.
+
 ```
 git clone git@github.com:awslabs/cognito-at-edge.git
 cd cognito-at-edge/
