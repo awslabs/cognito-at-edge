@@ -6,6 +6,7 @@
 import { APIResponse, BrowserContext, Page, expect } from '@playwright/test';
 import type { InfrastructureInfo, TestUser } from '../fixtures';
 import { CognitoLoginPage } from '../pages/cognito-login-page';
+import { getAuthCookies } from './cookie-helpers';
 
 const COGNITO_COOKIE_PREFIX = 'CognitoIdentityServiceProvider.';
 
@@ -23,6 +24,27 @@ export async function loginAt(
 	await page.waitForURL(`${infrastructure.distributionUrl}/**`, {
 		timeout: 30000,
 	});
+}
+
+/**
+ * Assert that the user is signed in: the page shows the protected content,
+ * and the id, access and refresh token cookies and LastAuthUser are set.
+ */
+export async function expectSignedIn(
+	page: Page,
+	infrastructure: InfrastructureInfo,
+	testUser: TestUser,
+): Promise<void> {
+	await expect(page.locator('h1')).toContainText('Hello World');
+
+	const cookies = await getAuthCookies(
+		page.context(),
+		infrastructure.distributionUrl,
+	);
+	expect(cookies.idToken).toBeTruthy();
+	expect(cookies.accessToken).toBeTruthy();
+	expect(cookies.refreshToken).toBeTruthy();
+	expect(cookies.lastAuthUser).toBe(testUser.sub);
 }
 
 /**

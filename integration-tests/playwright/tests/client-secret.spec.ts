@@ -7,7 +7,7 @@
  */
 import { test, expect } from '../fixtures';
 import { CognitoLoginPage } from '../pages/cognito-login-page';
-import { getAuthCookies } from '../utils/cookie-helpers';
+import { expectSignedIn } from '../utils/auth-flows';
 import { describeSessionTests } from './session-tests';
 
 test.describe('Client Secret Authentication Flow', () => {
@@ -37,21 +37,11 @@ test.describe('Client Secret Authentication Flow', () => {
 		const cognitoLogin = new CognitoLoginPage(page);
 		await cognitoLogin.login(testUser.username, testUser.password);
 
-		// 3. Should redirect back through parseAuthPath and then to the app
+		// 3. Should redirect back through parseAuthPath and then to the app, signed in
 		await page.waitForURL(`${infrastructure.distributionUrl}/**`, {
 			timeout: 30000,
 		});
-		await expect(page.locator('h1')).toContainText('Hello World');
-
-		// 4. Verify auth cookies are set
-		const cookies = await getAuthCookies(
-			page.context(),
-			infrastructure.distributionUrl,
-		);
-		expect(cookies.idToken).toBeTruthy();
-		expect(cookies.accessToken).toBeTruthy();
-		expect(cookies.refreshToken).toBeTruthy();
-		expect(cookies.lastAuthUser).toBe(testUser.sub);
+		await expectSignedIn(page, infrastructure, testUser);
 	});
 
 	test('cookies respect custom cookie settings', async ({
