@@ -128,31 +128,24 @@ The workflow never uses `pull_request_target`, following GitHub Actions security
 
 1. A maintainer applies the `run-integration-tests` label.
 2. The run waits for review on the `integration-tests` environment. A required reviewer checks the PR's current commit, including any changes to `.github/workflows/`, `package.json`, `package-lock.json` and `integration-tests/`, then approves it (Review deployments → Approve and deploy).
-3. Results are posted as a PR comment and as a check on the commit.
+3. Results are posted as a PR comment and as the `integration-tests/result` commit status on the PR's head commit, which [merge enforcement](#merge-enforcement) requires.
 
 While the label is on, every push starts a new run that waits for approval again. Remove the label to stop testing a PR.
 
-**PRs from a fork**: GitHub does not issue OIDC tokens to fork PR workflows, so the job is skipped. To test a fork's commit, a maintainer:
+**PRs from a fork**: GitHub does not issue OIDC tokens to fork PR workflows, so the job is skipped. Nothing from the fork is pushed to this repository: a maintainer runs the workflow on `main`, so the workflow file always comes from `main`, and it checks out the reviewed fork commit by SHA. To test a fork's commit, a maintainer:
 
-1. Reviews the PR's code.
-2. Pushes the PR's head commit to an `integ/*` branch:
-
-   ```bash
-   git fetch origin pull/<number>/head:integ/pr-<number>
-   git push origin integ/pr-<number>
-   ```
-
-3. Runs the workflow manually: Actions → Integration tests → Run workflow, branch `integ/pr-<number>`, and `pr_number` set to the fork PR's number so the results are posted there.
-4. Approves the environment deployment, as for in-repo PRs.
-5. Deletes the `integ/pr-<number>` branch afterwards, and repeats from step 1 if the contributor pushes changes.
+1. Reviews the PR at a specific commit, and notes its full 40-character SHA.
+2. Runs the workflow manually: Actions → Integration tests → Run workflow, on branch `main`, with `pr_number` set to the fork PR's number and `sha` set to the reviewed commit. The run fails without waiting for approval unless both are set, `sha` is a full lowercase SHA, and the branch is `main`.
+3. Approves the environment deployment only if the run's summary (the `validate-inputs` job) shows that SHA and PR number. A later push to the PR cannot change what this run tests.
+4. Repeats from step 1 for each new commit the contributor pushes. The results comment warns when the PR's head is no longer the tested commit, and the new head has no `integration-tests/result` status until it is tested.
 
 **Push to `main`**: each merge queues a run, also behind the environment approval.
 
-> **Before approving a run**: the code under test runs with the CI role's AWS credentials, and for PR runs the workflow file itself comes from the PR branch. Review the exact commit before approving. Dependency lifecycle scripts are skipped (`npm ci --ignore-scripts`), but the test, setup and deploy scripts all come from that commit.
+> **Before approving a run**: the code under test runs with the CI role's AWS credentials, and for PR runs the workflow file itself comes from the PR branch (for manual runs it comes from `main`). Review the exact commit before approving. Dependency lifecycle scripts are skipped (`npm ci --ignore-scripts`), but the test, setup and deploy scripts all come from that commit.
 
 ### Workflow Steps
 
-1. Check out the commit under test and install dependencies with lifecycle scripts disabled.
+1. For manual runs, check the `pr_number` and `sha` inputs before waiting for approval. Then check out the commit under test (`sha` for manual runs) and install dependencies with lifecycle scripts disabled.
 2. Assume the CI role via AWS OIDC (no long-lived credentials in GitHub).
 3. Deploy Lambda code with `npm run deploy:test:lambda`. This uses `scripts/deploy-lambda.ts` to update the Lambda + CloudFront directly via the AWS SDK, avoiding a full `npx cdk deploy` in CI. See [SDK-Based Lambda Deploy](#sdk-based-lambda-deploy) for the IAM permissions this requires.
 4. Create temporary Cognito users with `npm run test:integration:setup`.
@@ -165,7 +158,7 @@ While the label is on, every push starts a new run that waits for approval again
 
    Failure screenshots and error context still show what the page displayed when a test failed, such as the test username on the login page. The temporary users are deleted before the upload. When you add a test, keep secret values out of `fill()`, `type()`, `press()`, step titles and `expect()` arguments.
 
-8. For PR runs and manual runs with `pr_number`, a separate job without AWS access posts a summary comment on the PR (pass/fail counts, duration, run link).
+8. For PR runs and manual runs with `pr_number`, a separate `report` job without AWS access posts the `integration-tests/result` commit status (on the PR's head commit, or on `sha` for manual runs) and a summary comment on the PR (pass/fail counts, duration, run link). It is the only job with `statuses: write`, and it does not run when the test job is skipped.
 
 Runs share the test stacks, so the test job never runs two at once. It uses job-level `concurrency: integration-tests` with `queue: max`, so waiting runs queue up instead of the newest one cancelling the others, and runs whose test job is skipped never join the queue.
 
@@ -176,7 +169,7 @@ Do these steps in order. The environment's protection rules must exist before th
 1. **Create and protect the GitHub Environment**: Settings → Environments → New environment, named `integration-tests`:
    - **Required reviewers**: the maintainers team. Enable **Prevent self-review** so whoever triggered a run cannot approve it.
    - **Allow administrators to bypass configured protection rules**: turn this off. GitHub enables it by default, and it would let a repository admin start a run without anyone else's approval.
-   - **Deployment branches and tags**: selected branches and tags, with the rules `main`, `integ/*` and `refs/pull/*/merge`. GitHub matches these rules against the run's `GITHUB_REF`, which is `refs/pull/<number>/merge` for PR runs. Fork PR runs also match the last rule, but they never get an OIDC token and the job skips them.
+   - **Deployment branches and tags**: selected branches and tags, with the rules `main` and `refs/pull/*/merge`. GitHub matches these rules against the run's `GITHUB_REF`, which is `refs/pull/<number>/merge` for PR runs. Fork PR runs also match the last rule, but they never get an OIDC token and the job skips them.
 
 2. **Deploy the CI role** with credentials that can create IAM resources in the test account:
 
@@ -192,7 +185,23 @@ Do these steps in order. The environment's protection rules must exist before th
 
 4. **Create the label** `run-integration-tests` (Issues → Labels).
 
+5. **Require the integration tests for merging**, as described in [Merge Enforcement](#merge-enforcement).
+
 > **Warning**: delete the CI role stack (`npx cdk destroy --exclusively CognitoAtEdge-CiRole`) before you delete or rename the `integration-tests` environment. The role trusts any job that references an environment with that name, and the next job that references the missing environment recreates it without protection rules. To set the environment up again, follow these steps from step 1.
+
+### Merge Enforcement
+
+The workflow alone doesn't block merging an untested PR. Add a ruleset (Settings → Rules → Rulesets) or branch protection rule on `main` with, next to the existing **Require review from Code Owners**:
+
+- **Require status checks to pass**, with the status check `integration-tests/result` restricted to the **GitHub Actions** app as its source, so that only a workflow run can satisfy it.
+- **Require approval of the most recent reviewable push**, so that whoever pushed last cannot approve their own push.
+- **Dismiss stale pull request approvals when new commits are pushed**.
+
+Require `integration-tests/result`, not the test job's check: GitHub treats a skipped job as passing, so unlabelled PRs and fork PRs, where the job is skipped, would satisfy it. The status is posted only by a run that tested the commit, so a new push leaves the new head without it and blocks merging until that head is tested.
+
+As a result, every PR, including Dependabot PRs, needs a labelled or manual integration test run, approved on the `integration-tests` environment, before it can merge.
+
+The status is only as trustworthy as the workflow file that posts it. For PR runs from a branch in this repository that file comes from the PR, so a PR that changes `.github/workflows/` could post the status without running the tests. Code Owners review of `.github/` (see `CODEOWNERS`) and the approval rules above make sure a maintainer reviews such a change before it merges.
 
 ## Architecture
 
