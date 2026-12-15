@@ -1229,7 +1229,7 @@ describe('handle', () => {
 			response: 'toto',
 		});
 		const request = getCloudfrontRequest();
-		request.Records[0].cf.request.querystring = 'code=54fe5f4e&state=/lol';
+		request.Records[0].cf.request.querystring = 'code=54fe5f4e&state=L2xvbA';
 
 		const result = await authenticator.handle(request);
 
@@ -1264,7 +1264,7 @@ describe('handle', () => {
 			});
 
 		const request = getCloudfrontRequest();
-		request.Records[0].cf.request.querystring = 'code=54fe5f4e&state=/lol';
+		request.Records[0].cf.request.querystring = 'code=54fe5f4e&state=L2xvbA';
 
 		const result = await authenticatorWithCustomRedirect.handle(request);
 
@@ -1320,7 +1320,7 @@ describe('handle', () => {
 					{
 						key: 'Location',
 						value:
-							'https://my-cognito-domain.auth.us-east-1.amazoncognito.com/authorize?redirect_uri=https%3A%2F%2Fd111111abcdef8.cloudfront.net&response_type=code&client_id=123456789qwertyuiop987abcd&state=%2Flol%3F%3Fparam%3D1',
+							'https://my-cognito-domain.auth.us-east-1.amazoncognito.com/authorize?redirect_uri=https%3A%2F%2Fd111111abcdef8.cloudfront.net&response_type=code&client_id=123456789qwertyuiop987abcd&state=L2xvbD8_cGFyYW09MQ',
 					},
 				],
 				'cache-control': [
@@ -1363,7 +1363,7 @@ describe('handle', () => {
 					{
 						key: 'Location',
 						value:
-							'https://my-cognito-domain.auth.us-east-1.amazoncognito.com/authorize?redirect_uri=https%3A%2F%2Fd111111abcdef8.cloudfront.net%2Fcustom%2Flogin%2Fpath&response_type=code&client_id=123456789qwertyuiop987abcd&state=%2Flol%3F%3Fparam%3D1',
+							'https://my-cognito-domain.auth.us-east-1.amazoncognito.com/authorize?redirect_uri=https%3A%2F%2Fd111111abcdef8.cloudfront.net%2Fcustom%2Flogin%2Fpath&response_type=code&client_id=123456789qwertyuiop987abcd&state=L2xvbD8_cGFyYW09MQ',
 					},
 				],
 				'cache-control': [
@@ -1442,41 +1442,83 @@ describe('handle', () => {
 		).toBeDefined();
 	});
 
-	test('should round trip the requested path and query string through the state param', async () => {
+	describe('state param round trip', () => {
 		const path = '/evaluations/42/simulations/7';
-		const query = 'panel=simulations&view=journey';
+		const query = 'panel=simulations&view=journey+map&q=a%26b%3Dc&name=%C3%A9';
 
-		// Outbound leg: unauthenticated deep link carrying a query string.
-		spyJwtVerify.mockRejectedValueOnce(new Error());
-		const request = getCloudfrontRequest();
-		request.Records[0].cf.request.uri = path;
-		request.Records[0].cf.request.querystring = query;
+		async function getStateFromLoginRedirect(): Promise<string> {
+			spyJwtVerify.mockRejectedValueOnce(new Error());
+			const request = getCloudfrontRequest();
+			request.Records[0].cf.request.uri = path;
+			request.Records[0].cf.request.querystring = query;
 
-		const redirectResponse = await authenticator.handle(request);
-		const location = (redirectResponse as CloudFrontResultResponse).headers?.[
-			'location'
-		][0].value as string;
-		const state = new URL(location).searchParams.get('state');
-		expect(state).toStrictEqual(`${path}?${query}`);
+			const redirectResponse = await authenticator.handle(request);
+			const location = (redirectResponse as CloudFrontResultResponse).headers?.[
+				'location'
+			][0].value as string;
+			const state = new URL(location).searchParams.get('state');
+			if (state === null) {
+				throw new Error(`No state param in ${location}`);
+			}
+			return state;
+		}
 
-		// Inbound leg: Cognito calls back with that same state, verbatim on the wire.
-		spyJwtVerify.mockRejectedValueOnce(new Error());
-		spyGetTokensFromCode.mockResolvedValueOnce(tokenData);
-		spyGetRedirectResponse.mockReturnValueOnce({
-			response: 'toto',
+		// Returns the path that the callback redirects to after login.
+		async function getRedirectPathAfterCallback(
+			callbackQuerystring: string,
+		): Promise<string> {
+			spyJwtVerify.mockRejectedValueOnce(new Error());
+			spyGetTokensFromCode.mockResolvedValueOnce(tokenData);
+			spyGetRedirectResponse.mockReturnValueOnce({
+				response: 'toto',
+			});
+			const callback = getCloudfrontRequest();
+			callback.Records[0].cf.request.querystring = callbackQuerystring;
+
+			await authenticator.handle(callback);
+
+			expect(spyGetRedirectResponse).toHaveBeenCalledTimes(1);
+			const [, , redirectPath] = spyGetRedirectResponse.mock
+				.calls[0] as Parameters<Authenticator['_getRedirectResponse']>;
+			return redirectPath;
+		}
+
+		test('should encode state with characters that decoding cannot change', async () => {
+			const state = await getStateFromLoginRedirect();
+
+			expect(state).toMatch(/^[A-Za-z0-9_-]+$/);
+			expect(decodeURIComponent(state)).toStrictEqual(state);
 		});
-		const callback = getCloudfrontRequest();
-		callback.Records[0].cf.request.querystring = `code=54fe5f4e&state=${encodeURIComponent(state as string)}`;
 
-		await authenticator.handle(callback);
+		test('should keep the path and query string when state comes back unchanged (managed login)', async () => {
+			const state = await getStateFromLoginRedirect();
 
-		// The original path and query string must survive the round trip intact,
-		// with no leftover percent-encoding folded into the path.
-		expect(spyGetRedirectResponse).toHaveBeenCalledWith(
-			tokenData,
-			'd111111abcdef8.cloudfront.net',
-			`${path}?${query}`,
-		);
+			const redirectPath = await getRedirectPathAfterCallback(
+				`code=54fe5f4e&state=${encodeURIComponent(state)}`,
+			);
+
+			expect(redirectPath).toStrictEqual(`${path}?${query}`);
+		});
+
+		test('should keep the path and query string when state comes back decoded (classic hosted UI)', async () => {
+			const state = await getStateFromLoginRedirect();
+
+			// The classic hosted UI puts state in the callback URL without
+			// encoding it again (observed, not documented; see #162).
+			const redirectPath = await getRedirectPathAfterCallback(
+				`code=54fe5f4e&state=${decodeURIComponent(state)}`,
+			);
+
+			expect(redirectPath).toStrictEqual(`${path}?${query}`);
+		});
+
+		test('should accept a state holding the raw path, from a login started before the upgrade', async () => {
+			const redirectPath = await getRedirectPathAfterCallback(
+				`code=54fe5f4e&state=${encodeURIComponent(`${path}?panel=simulations`)}`,
+			);
+
+			expect(redirectPath).toStrictEqual(`${path}?panel=simulations`);
+		});
 	});
 
 	test('should redirect to auth domain with custom return redirect if unauthenticated', async () => {
