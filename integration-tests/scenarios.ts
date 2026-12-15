@@ -67,4 +67,30 @@ export const SCENARIOS: TestScenarioProps[] = [
 			},
 		},
 	},
+	{
+		// The authentication gateway setup from the README: handleSignIn,
+		// handleParseAuth, handleRefreshToken and handleSignOut each on their
+		// own cache behavior and Lambda@Edge function. The library has no
+		// separate handler that only checks the token, so the default behavior
+		// keeps handle() to protect the content.
+		stackName: 'CognitoAtEdgeTest-SeparateHandlers',
+		testScenario: 'separate-handlers',
+		generateAppClientSecret: false,
+		separateHandlers: {
+			'/signIn': 'handleSignIn',
+			'/parseAuth': 'handleParseAuth',
+			'/refreshToken': 'handleRefreshToken',
+			// logoutUri, so that the shared logout tests run against handleSignOut.
+			'/logout': 'handleSignOut',
+		},
+		authenticatorParams: {
+			// handleParseAuth requires it, and handleSignIn, handleRefreshToken
+			// and handle() send it to Cognito as the redirect_uri.
+			parseAuthPath: '/parseAuth',
+			logoutConfiguration: {
+				logoutUri: '/logout',
+				logoutRedirectUri: '/',
+			},
+		},
+	},
 ];

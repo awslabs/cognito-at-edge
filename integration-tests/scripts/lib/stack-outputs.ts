@@ -13,11 +13,14 @@ const cfn = new CloudFormationClient({ region: 'us-east-1' });
 export interface ScenarioDefinition {
 	name: string;
 	stackName: string;
+	/** Path patterns of the scenario's separate handlers, if any. */
+	separateHandlerPaths: string[];
 }
 
 export const SCENARIOS: ScenarioDefinition[] = TEST_SCENARIOS.map((s) => ({
 	name: s.testScenario,
 	stackName: s.stackName,
+	separateHandlerPaths: Object.keys(s.separateHandlers ?? {}),
 }));
 
 export interface StackOutput {
@@ -27,6 +30,11 @@ export interface StackOutput {
 	UserPoolClientId: string;
 	UserPoolDomain: string;
 	LambdaFunctionName: string;
+	/**
+	 * Functions on the other cache behaviors, by path pattern (see
+	 * TestScenarioProps.separateHandlers). Empty for most scenarios.
+	 */
+	SeparateHandlerFunctions: Record<string, string>;
 }
 
 /** Query CloudFormation for a stack's outputs. */
@@ -50,6 +58,7 @@ export async function getStackOutputs(
 	const userPoolClientId = get('UserPoolClientId');
 	const userPoolDomain = get('UserPoolDomain');
 	const lambdaFunctionName = get('LambdaFunctionName');
+	const separateHandlerFunctions = get('SeparateHandlerFunctions');
 
 	if (
 		!distributionUrl ||
@@ -69,5 +78,8 @@ export async function getStackOutputs(
 		UserPoolClientId: userPoolClientId,
 		UserPoolDomain: userPoolDomain,
 		LambdaFunctionName: lambdaFunctionName,
+		SeparateHandlerFunctions: separateHandlerFunctions
+			? (JSON.parse(separateHandlerFunctions) as Record<string, string>)
+			: {},
 	};
 }
