@@ -1512,6 +1512,32 @@ describe('handle', () => {
 			expect(redirectPath).toStrictEqual(`${path}?${query}`);
 		});
 
+		const base64url = (value: string) =>
+			Buffer.from(value).toString('base64url');
+
+		test.each([
+			['is missing', 'code=54fe5f4e'],
+			['is not base64url', 'code=54fe5f4e&state=not%21base64'],
+			[
+				'decodes to a path that does not start with /',
+				`code=54fe5f4e&state=${base64url('evil.example.com/phishing')}`,
+			],
+			[
+				'decodes to a path with control characters',
+				`code=54fe5f4e&state=${base64url('/a\r\nSet-Cookie: x=1')}`,
+			],
+			[
+				'holds a raw path with control characters',
+				`code=54fe5f4e&state=${encodeURIComponent('/a\r\nSet-Cookie: x=1')}`,
+			],
+			['is repeated', 'code=54fe5f4e&state=L2E&state=L2I'],
+		])('should redirect to / when state %s', async (_, callbackQuerystring) => {
+			const redirectPath =
+				await getRedirectPathAfterCallback(callbackQuerystring);
+
+			expect(redirectPath).toStrictEqual('/');
+		});
+
 		test('should accept a state holding the raw path, from a login started before the upgrade', async () => {
 			const redirectPath = await getRedirectPathAfterCallback(
 				`code=54fe5f4e&state=${encodeURIComponent(`${path}?panel=simulations`)}`,
