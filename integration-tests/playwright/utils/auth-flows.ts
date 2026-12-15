@@ -6,7 +6,7 @@
 import { APIResponse, BrowserContext, Page, expect } from '@playwright/test';
 import type { InfrastructureInfo, TestUser } from '../fixtures';
 import { CognitoLoginPage } from '../pages/cognito-login-page';
-import { getAuthCookies } from './cookie-helpers';
+import { getAuthCookies, getLiveCookies } from './cookie-helpers';
 
 const COGNITO_COOKIE_PREFIX = 'CognitoIdentityServiceProvider.';
 
@@ -55,7 +55,7 @@ export async function corruptIdToken(
 	context: BrowserContext,
 	url: string,
 ): Promise<void> {
-	const cookies = await context.cookies(url);
+	const cookies = await getLiveCookies(context, url);
 	const idToken = cookies.find(
 		(c) =>
 			c.name.startsWith(COGNITO_COOKIE_PREFIX) && c.name.endsWith('.idToken'),
@@ -77,7 +77,7 @@ export async function corruptRefreshToken(
 	context: BrowserContext,
 	url: string,
 ): Promise<void> {
-	const cookies = await context.cookies(url);
+	const cookies = await getLiveCookies(context, url);
 	const refreshToken = cookies.find(
 		(c) =>
 			c.name.startsWith(COGNITO_COOKIE_PREFIX) &&
