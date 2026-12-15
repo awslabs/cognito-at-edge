@@ -64,7 +64,7 @@ npx cdk deploy CognitoAtEdgeTest-BasicAuth
 npx cdk deploy CognitoAtEdgeTest-ClientSecret
 ```
 
-Each stack provisions a CloudFront distribution, a Lambda@Edge function, an S3 bucket with a placeholder `index.html`, a Cognito User Pool + Domain, and a User Pool Client (with a Secrets Manager secret for the stack used to test app client secret). Each stack takes ~15-20 minutes on first deploy; most of that is CloudFront propagation.
+Each stack provisions a CloudFront distribution, a Lambda@Edge function, an S3 bucket with a placeholder `index.html`, a Cognito User Pool + Domain, and a User Pool Client (with an app client secret for the client-secret scenario), and an SSM parameter with the Authenticator configuration. The parameter is a plain `String`, not a `SecureString` or a Secrets Manager secret, so the app client secret in it is readable by anyone in the account with `ssm:GetParameter` on it; the handler redacts it when it logs the configuration. Each stack takes ~15-20 minutes on first deploy; most of that is CloudFront propagation.
 
 ### 3. Update Lambda Code (Subsequent Runs)
 
