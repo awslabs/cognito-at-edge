@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomInt } from 'crypto';
+import { createHash, createHmac, randomInt, timingSafeEqual } from 'crypto';
 
 export interface CSRFTokens {
 	nonce?: string;
@@ -18,6 +18,8 @@ export const CSRF_CONFIG = {
 	pkceLength: 43, // Should be between 43 and 128 - per spec
 	nonceLength: 16,
 	nonceMaxAge: 60 * 60 * 24,
+	// Tolerated clock difference between the edge locations that create and check a nonce
+	nonceMaxClockSkew: 60,
 };
 
 export function generateNonce() {
@@ -77,6 +79,44 @@ export function sign(
 
 export function signNonce(nonce: string, signingSecret: string): string {
 	return sign(nonce, signingSecret, CSRF_CONFIG.nonceLength);
+}
+
+/**
+ * Compares two signatures in constant time.
+ */
+export function signaturesMatch(expected: string, actual?: string): boolean {
+	if (actual === undefined) {
+		return false;
+	}
+	const expectedBuffer = Buffer.from(expected);
+	const actualBuffer = Buffer.from(actual);
+	return (
+		expectedBuffer.length === actualBuffer.length &&
+		timingSafeEqual(expectedBuffer, actualBuffer)
+	);
+}
+
+/**
+ * Checks the timestamp that generateNonce puts before the first "T": it must be
+ * well formed, at most nonceMaxAge seconds old and at most nonceMaxClockSkew
+ * seconds in the future.
+ */
+export function isNonceFresh(
+	nonce: string,
+	now: number = getCurrentTimestampInSeconds(),
+): boolean {
+	const separator = nonce.indexOf('T');
+	if (separator < 0) {
+		return false;
+	}
+	const timestamp = nonce.slice(0, separator);
+	if (!/^\d+(\.\d+)?$/.test(timestamp)) {
+		return false;
+	}
+	const age = now - Number(timestamp);
+	return (
+		age >= -CSRF_CONFIG.nonceMaxClockSkew && age <= CSRF_CONFIG.nonceMaxAge
+	);
 }
 
 export const urlSafe = {

@@ -74,7 +74,7 @@ For an explanation of the interactions between CloudFront, Cognito and Lambda@Ed
   - `logoutConfiguration` _object_ (Optional) Enables logout functionality
     - `logoutUri` _string_ URI path, which when matched with request, logs user out by revoking tokens and clearing cookies
     - `logoutRedirectUri` _string_ The URI to which the user is redirected to after logging them out
-  - `csrfProtection` _object_ (Optional) Enables CSRF protection
+  - `csrfProtection` _object_ (Optional) Enables CSRF protection: a signed nonce in the `state` param, which must match the nonce cookies and be at most 24 hours old, and PKCE (`S256`) for the authorization code exchange. The nonce and PKCE cookies use `cookiePath` (default `/`); if you set `cookiePath`, it must cover the redirect target (`parseAuthPath`, or the web domain root).
     - `nonceSigningSecret` _string_ Secret used for signing nonce cookies
   - `logLevel` _string_ (Optional) Logging level. Default: `'silent'`. One of `'fatal'`, `'error'`, `'warn'`, `'info'`, `'debug'`, `'trace'` or `'silent'`.
 

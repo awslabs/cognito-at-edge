@@ -23,9 +23,16 @@ import {
 	NONCE_HMAC_COOKIE_NAME_SUFFIX,
 	PKCE_COOKIE_NAME_SUFFIX,
 	generateCSRFTokens,
+	isNonceFresh,
 	signNonce,
+	signaturesMatch,
 	urlSafe,
 } from './util/csrf';
+
+const BAD_REQUEST_RESPONSE: CloudFrontResultResponse = {
+	status: '400',
+	body: 'Bad Request',
+};
 
 export interface AuthenticatorParams {
 	region: string;
@@ -170,10 +177,21 @@ export class Authenticator {
 	 * Exchange authorization code for tokens.
 	 * @param  {String} redirectURI Redirection URI.
 	 * @param  {String} code        Authorization code.
+	 * @param  {String} codeVerifier Optional PKCE code verifier, sent when given.
 	 * @return {Promise} Authenticated user tokens.
 	 */
-	_fetchTokensFromCode(redirectURI: string, code: string): Promise<Tokens> {
+	_fetchTokensFromCode(
+		redirectURI: string,
+		code: string,
+		codeVerifier?: string,
+	): Promise<Tokens> {
 		const authorization = this._getAuthorization();
+		const params = {
+			client_id: this._userPoolAppId,
+			code: code,
+			grant_type: 'authorization_code',
+			redirect_uri: redirectURI,
+		};
 		const request = {
 			url: `https://${this._userPoolDomain}/oauth2/token`,
 			method: 'POST',
@@ -182,15 +200,21 @@ export class Authenticator {
 				...(authorization && { Authorization: `Basic ${authorization}` }),
 			},
 			data: stringify({
-				client_id: this._userPoolAppId,
-				code: code,
-				grant_type: 'authorization_code',
-				redirect_uri: redirectURI,
+				...params,
+				...(codeVerifier && { code_verifier: codeVerifier }),
 			}),
 		} as const;
+		// Keep the PKCE code verifier out of the token request logs
+		const loggedRequest = {
+			...request,
+			data: stringify({
+				...params,
+				...(codeVerifier && { code_verifier: '[redacted]' }),
+			}),
+		};
 		this._logger.debug({
 			msg: 'Fetching tokens from grant code...',
-			request,
+			request: loggedRequest,
 			code,
 		});
 		return axios
@@ -210,7 +234,7 @@ export class Authenticator {
 			.catch((err: unknown) => {
 				this._logger.error({
 					msg: 'Unable to fetch tokens from grant code',
-					request,
+					request: loggedRequest,
 					code,
 				});
 				throw err;
@@ -278,6 +302,11 @@ export class Authenticator {
 		);
 	}
 
+	/**
+	 * Checks that the nonce in the state param matches the signed nonce cookie,
+	 * and that it is not expired.
+	 * Error messages must never contain secret-derived values.
+	 */
 	_validateCSRFCookies(request: CloudFrontRequest) {
 		if (!this._csrfProtection) {
 			throw new Error(
@@ -289,7 +318,14 @@ export class Authenticator {
 		const requestCookies = request.headers.cookie.flatMap((h) =>
 			parseCookies(h.value),
 		);
-		this._logger.debug({ msg: 'Validating CSRF Cookies', requestCookies });
+		this._logger.debug({
+			msg: 'Validating CSRF Cookies',
+			requestCookies: requestCookies.map((c) =>
+				c.name.endsWith(`.${PKCE_COOKIE_NAME_SUFFIX}`)
+					? { ...c, value: '[redacted]' }
+					: c,
+			),
+		});
 
 		const parsedState = JSON.parse(
 			Buffer.from(
@@ -329,11 +365,22 @@ export class Authenticator {
 			this._csrfProtection.nonceSigningSecret,
 		);
 
-		if (calculatedHmac !== nonceHmac) {
-			throw new Error(
-				`Nonce signature mismatch! Expected ${calculatedHmac} but got ${nonceHmac}`,
-			);
+		if (!signaturesMatch(calculatedHmac, nonceHmac)) {
+			throw new Error('Nonce signature mismatch');
 		}
+
+		if (!isNonceFresh(parsedState.nonce)) {
+			throw new Error('Nonce is expired or has an invalid timestamp');
+		}
+	}
+
+	/**
+	 * Path of the CSRF cookies. Without a Path attribute, browsers would scope
+	 * them to the directory of the page that started the login, and not send
+	 * them to the callback.
+	 */
+	_getCSRFCookiePath(): string {
+		return this._cookiePath || '/';
 	}
 
 	_getOverridenCookieAttributes(
@@ -436,6 +483,7 @@ export class Authenticator {
 			const csrfCookieAttributes = {
 				...cookieAttributes,
 				domain: undefined,
+				path: this._getCSRFCookiePath(),
 				expires: new Date(),
 			};
 			cookies.push(
@@ -577,8 +625,33 @@ export class Authenticator {
 			return tokens;
 		}, {});
 
-		this._logger.debug({ msg: 'Found CSRF tokens in cookie', csrfTokens });
+		this._logger.debug({
+			msg: 'Found CSRF tokens in cookie',
+			csrfTokens: {
+				...csrfTokens,
+				...(csrfTokens.pkce && { pkce: '[redacted]' }),
+			},
+		});
 		return csrfTokens;
+	}
+
+	/**
+	 * Extract the PKCE code verifier from the request cookies.
+	 * @param  {Array}  cookieHeaders 'Cookie' request headers.
+	 * @return {String} The code verifier. Throws if it is missing, so that a code
+	 * is never exchanged without one when CSRF protection is enabled.
+	 */
+	_getCodeVerifierFromCookie(
+		cookieHeaders:
+			Array<{ key?: string | undefined; value: string }> | undefined,
+	): string {
+		const { pkce } = this._getCSRFTokensFromCookie(cookieHeaders);
+		if (!pkce) {
+			throw new Error(
+				"Your browser didn't send the pkce cookie along, but it is required for security (prevent CSRF).",
+			);
+		}
+		return pkce;
 	}
 
 	/**
@@ -817,6 +890,11 @@ export class Authenticator {
 			params.append('state', state);
 		}
 
+		if (this._csrfProtection && csrfTokens.pkceHash) {
+			params.append('code_challenge', csrfTokens.pkceHash);
+			params.append('code_challenge_method', 'S256');
+		}
+
 		const userPoolUrl = `https://${this._userPoolDomain}/authorize?${params}`;
 
 		this._logger.debug(
@@ -830,7 +908,7 @@ export class Authenticator {
 				secure: true,
 				httpOnly: this._httpOnly,
 				sameSite: this._sameSite,
-				path: this._cookiePath,
+				path: this._getCSRFCookiePath(),
 			};
 			cookies = [
 				serializeCookie(
@@ -965,10 +1043,17 @@ export class Authenticator {
 
 			const requestParams = parse(request.querystring);
 			if (requestParams.code) {
-				return this._fetchTokensFromCode(
-					redirectURI,
-					requestParams.code as string,
-				).then((tokens) =>
+				const fetchTokens = this._csrfProtection
+					? this._fetchTokensFromCode(
+							redirectURI,
+							requestParams.code as string,
+							this._getCodeVerifierFromCookie(request.headers.cookie),
+						)
+					: this._fetchTokensFromCode(
+							redirectURI,
+							requestParams.code as string,
+						);
+				return fetchTokens.then((tokens) =>
 					this._getRedirectResponse(
 						tokens,
 						cfDomain,
@@ -1053,18 +1138,26 @@ export class Authenticator {
 		const cfDomain = request.headers.host[0].value;
 		const requestParams = parse(request.querystring);
 
+		// A configuration error, not a bad request: reject, so that the Lambda
+		// runtime logs it whatever logLevel is
+		if (!this._parseAuthPath) {
+			throw new Error('parseAuthPath is not set');
+		}
+
 		try {
-			if (!this._parseAuthPath) {
-				throw new Error('parseAuthPath is not set');
-			}
 			const redirectURI = `https://${cfDomain}/${this._parseAuthPath}`;
 			if (requestParams.code) {
+				let codeVerifier: string | undefined;
 				if (this._csrfProtection) {
 					this._validateCSRFCookies(request);
+					codeVerifier = this._getCodeVerifierFromCookie(
+						request.headers.cookie,
+					);
 				}
 				const tokens = await this._fetchTokensFromCode(
 					redirectURI,
 					requestParams.code as string,
+					codeVerifier,
 				);
 				const location = this._getRedirectUriFromState(
 					requestParams.state as string,
@@ -1076,11 +1169,16 @@ export class Authenticator {
 				throw new Error('OAuth code parameter not found');
 			}
 		} catch (err) {
-			this._logger.debug({ msg: 'Unable to exchange code for tokens', err });
-			return {
-				status: '400',
-				body: String(err),
-			};
+			// The response stays generic: error details are for the logs only.
+			this._logger.debug({
+				msg: 'Unable to exchange code for tokens',
+				err: err instanceof Error ? err.message : String(err),
+				// Cognito's error, e.g. invalid_grant or invalid_request
+				...(axios.isAxiosError(err) && {
+					response: err.response?.data as unknown,
+				}),
+			});
+			return { ...BAD_REQUEST_RESPONSE };
 		}
 	}
 
