@@ -40,7 +40,8 @@ class TestAuthenticator extends Authenticator {
 	// Properties are accessed directly from parent class
 	// TypeScript doesn't allow overriding properties with accessors, so we just declare the types
 
-	declare public _jwtVerifier: // eslint-disable-next-line @typescript-eslint/no-explicit-any
+	declare public _jwtVerifier:
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		| CognitoJwtVerifierSingleUserPool<any>
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		| CognitoJwtVerifierMultiUserPool<any>;

@@ -495,8 +495,7 @@ export class Authenticator {
 	 */
 	_getTokensFromCookie(
 		cookieHeaders:
-			| Array<{ key?: string | undefined; value: string }>
-			| undefined,
+			Array<{ key?: string | undefined; value: string }> | undefined,
 	): Tokens {
 		if (!cookieHeaders) {
 			this._logger.debug("Cookies weren't present in the request");
@@ -550,8 +549,7 @@ export class Authenticator {
 	 */
 	_getCSRFTokensFromCookie(
 		cookieHeaders:
-			| Array<{ key?: string | undefined; value: string }>
-			| undefined,
+			Array<{ key?: string | undefined; value: string }> | undefined,
 	): CSRFTokens {
 		if (!cookieHeaders) {
 			this._logger.debug("Cookies weren't present in the request");

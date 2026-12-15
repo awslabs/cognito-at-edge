@@ -31,9 +31,13 @@ function synthAll(props: { existingOidcProviderArn?: string } = {}): {
 		githubOrg: 'awslabs',
 		githubRepo: 'cognito-at-edge',
 		githubEnvironment: 'integration-tests',
-		edgeFunctions: producers.map(
-			(p) => p.node.findChild('AuthLambda') as Function,
-		),
+		edgeFunctions: producers.map((p) => {
+			const fn = p.node.findChild('AuthLambda');
+			if (!(fn instanceof Function)) {
+				throw new Error(`${p.stackName}/AuthLambda is not a Function`);
+			}
+			return fn;
+		}),
 		...props,
 	});
 	return {
