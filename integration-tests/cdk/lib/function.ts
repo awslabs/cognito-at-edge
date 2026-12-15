@@ -5,6 +5,9 @@ import {
 	GetParameterCommandOutput,
 } from '@aws-sdk/client-ssm';
 import { Authenticator, AuthenticatorParams } from '../../../dist';
+import { SCENARIOS } from '../../scenarios';
+import { edgeFunctionName } from './environment';
+import type { DerivedAuthenticatorParams } from './TestScenarioStack';
 
 const ssm = new SSMClient({ region: 'us-east-1' });
 
@@ -30,8 +33,13 @@ export const handler = async (
 };
 
 /**
- * Retrieve the parameter configuration and create an Authenticator instance.
- * The authenticator instance will be cached between invocations.
+ * Build the Authenticator for this function's scenario. The authenticator
+ * instance is cached between invocations.
+ *
+ * The static settings come from the scenario in scenarios.ts, bundled into
+ * this function, so the code that `npm run deploy:test:lambda` deploys always
+ * tests the scenario config of the same commit. Only the values derived from
+ * the stack's resources are read from SSM, which `cdk deploy` writes.
  */
 const getAuthenticatorPromise = (() => {
 	let authenticatorPromise: Promise<Authenticator> | undefined;
@@ -39,8 +47,16 @@ const getAuthenticatorPromise = (() => {
 	return (functionArn: string): Promise<Authenticator> => {
 		if (!authenticatorPromise) {
 			// Lambda@Edge ARNs include a region prefix (e.g. "us-east-1.FnName"),
-			// strip it to match the SSM parameter name.
+			// strip it to match the function and SSM parameter names.
 			const functionName = functionArn.split(':')[6].split('.')[1];
+			const scenario = SCENARIOS.find(
+				(s) => edgeFunctionName(s.testScenario) === functionName,
+			);
+			if (!scenario) {
+				return Promise.reject(
+					new Error(`No test scenario for function ${functionName}`),
+				);
+			}
 			authenticatorPromise = ssm
 				.send(
 					new GetParameterCommand({
@@ -48,9 +64,27 @@ const getAuthenticatorPromise = (() => {
 					}),
 				)
 				.then((resp: GetParameterCommandOutput) => {
-					const config = JSON.parse(
-						resp.Parameter?.Value || '{}',
-					) as AuthenticatorParams;
+					// Pick the stack-derived fields only: parameters written by an
+					// older deploy also hold the static settings, which must not
+					// override the bundled ones.
+					const {
+						region,
+						userPoolId,
+						userPoolAppId,
+						userPoolAppSecret,
+						userPoolDomain,
+					} = JSON.parse(resp.Parameter?.Value || '{}') as Pick<
+						AuthenticatorParams,
+						DerivedAuthenticatorParams
+					>;
+					const config: AuthenticatorParams = {
+						...scenario.authenticatorParams,
+						region,
+						userPoolId,
+						userPoolAppId,
+						userPoolAppSecret,
+						userPoolDomain,
+					};
 					console.info(redactSecrets(config));
 					return new Authenticator({
 						...config,

@@ -28,9 +28,9 @@ Planned:
 
 ### Adding a Test Scenario
 
-1. Add an entry to `SCENARIOS` in `scenarios.ts`. The CDK app, the scripts and `playwright.config.ts` all read this list. The stack name must start with `CognitoAtEdgeTest-` (`STACK_NAME_PREFIX` in `cdk/lib/environment.ts`); the type of `stackName` enforces it.
+1. Add an entry to `SCENARIOS` in `scenarios.ts`. The CDK app, the scripts, `playwright.config.ts` and the Lambda@Edge handler all read this list. The stack name must start with `CognitoAtEdgeTest-` (`STACK_NAME_PREFIX` in `cdk/lib/environment.ts`); the type of `stackName` enforces it.
 2. Add the tests as `playwright/tests/<testScenario>.spec.ts`. Playwright creates one project per scenario and runs that file against its distribution.
-3. Deploy the new stack with `npm run deploy:test`.
+3. Deploy the new stack with `npm run deploy:test`. Later changes to the scenario's `authenticatorParams` only need `npm run deploy:test:lambda`, which CI runs, because the handler bundles them (see [Lambda@Edge Configuration](#lambdaedge-configuration)). Changes that touch the stack's resources need `npm run deploy:test`: the other fields, such as `generateAppClientSecret` or `managedLogin`, and `parseAuthPath`, which also sets the app client's callback URL.
 4. Redeploy the CI role so it can update the new Lambda@Edge function: `npx cdk deploy CognitoAtEdge-CiRole`, with the same administrator credentials as in [One-Time Setup](#one-time-setup). Until then, CI runs fail with an access denied error on the new function.
 
 ## Quick Start (Local Testing)
@@ -67,7 +67,7 @@ npx cdk deploy CognitoAtEdgeTest-BasicAuth
 npx cdk deploy CognitoAtEdgeTest-ClientSecret
 ```
 
-Each stack provisions a CloudFront distribution, a Lambda@Edge function, an S3 bucket with a placeholder `index.html`, a Cognito User Pool + Domain, and a User Pool Client (with an app client secret for the client-secret scenario), and an SSM parameter with the Authenticator configuration. The parameter is a plain `String`, not a `SecureString` or a Secrets Manager secret, so the app client secret in it is readable by anyone in the account with `ssm:GetParameter` on it; the handler redacts it when it logs the configuration. Each stack takes ~15-20 minutes on first deploy; most of that is CloudFront propagation.
+Each stack provisions a CloudFront distribution, a Lambda@Edge function, an S3 bucket with a placeholder `index.html`, a Cognito User Pool + Domain, a User Pool Client (with an app client secret for the client-secret scenario), and an SSM parameter with the Authenticator settings derived from these resources. The parameter is a plain `String`, not a `SecureString` or a Secrets Manager secret, so the app client secret in it is readable by anyone in the account with `ssm:GetParameter` on it; the handler redacts it when it logs the configuration. Each stack takes ~15-20 minutes on first deploy; most of that is CloudFront propagation.
 
 ### 3. Update Lambda Code (Subsequent Runs)
 
@@ -219,7 +219,12 @@ Scripts query CloudFormation at runtime via `scripts/lib/stack-outputs.ts`. No `
 
 ### Lambda@Edge Configuration
 
-Lambda@Edge doesn't support environment variables. The CDK stack stores Authenticator config in SSM Parameter Store at `/{functionName}/config`. The Lambda handler (`cdk/lib/function.ts`) reads this on cold start and caches the Authenticator instance.
+Lambda@Edge doesn't support environment variables. The Authenticator config comes from two places:
+
+- The scenario's `authenticatorParams` in `scenarios.ts`, bundled into the handler (`cdk/lib/function.ts`). The handler finds its scenario from its function name, `CognitoAtEdgeTest-<testScenario>`. Both `cdk deploy` and `npm run deploy:test:lambda` bundle the handler, so CI always tests the scenario config of the commit under test.
+- The values derived from the stack's resources (`region`, `userPoolId`, `userPoolAppId`, `userPoolAppSecret`, `userPoolDomain`), which the CDK stack stores in SSM Parameter Store at `/{functionName}/config`. Only `cdk deploy` writes them.
+
+The handler reads the parameter on cold start, merges the two, and caches the Authenticator instance.
 
 ## Troubleshooting
 

@@ -13,6 +13,11 @@
  *
  * Prerequisites: Infrastructure must already be deployed via `cdk deploy`.
  *
+ * The bundle includes each scenario's authenticatorParams from scenarios.ts
+ * (see cdk/lib/function.ts), so this deploys changes to them too. Changes to
+ * the stacks' resources, including parseAuthPath (the app client's callback
+ * URL), still need `cdk deploy`.
+ *
  * Run with: node --experimental-strip-types integration-tests/scripts/deploy-lambda.ts
  */
 import { mkdtempSync, readFileSync } from 'fs';

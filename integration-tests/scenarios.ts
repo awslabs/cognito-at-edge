@@ -3,8 +3,11 @@
  * the scripts deploy and set up each one, and playwright.config.ts runs
  * `playwright/tests/<testScenario>.spec.ts` against it.
  *
- * Imported by both the CDK app (ts-node) and the scripts (node
- * --experimental-strip-types), so keep it free of runtime imports.
+ * Imported by the CDK app (ts-node), the scripts (node
+ * --experimental-strip-types) and the Lambda@Edge handler (cdk/lib/function.ts,
+ * bundled with esbuild), so keep it free of runtime imports. The handler
+ * bundles the `authenticatorParams` of its scenario, so a change to them is
+ * tested by the next `npm run deploy:test:lambda`, without a `cdk deploy`.
  */
 import type { TestScenarioProps } from './cdk/lib/TestScenarioStack';
 
