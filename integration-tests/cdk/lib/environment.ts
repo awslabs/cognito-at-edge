@@ -21,3 +21,11 @@ export const TEST_ENV: Environment = {
 export const STACK_NAME_PREFIX = 'CognitoAtEdgeTest-';
 
 export type TestScenarioStackName = `${typeof STACK_NAME_PREFIX}${string}`;
+
+/**
+ * Name of a test scenario's Lambda@Edge function. The handler uses it to find
+ * its scenario in scenarios.ts, and the SSM parameter is named after it.
+ */
+export function edgeFunctionName(testScenario: string): string {
+	return `CognitoAtEdgeTest-${testScenario}`;
+}

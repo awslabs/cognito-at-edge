@@ -22,11 +22,18 @@ import { CfnOutput } from 'aws-cdk-lib';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import { Construct } from 'constructs';
-import { TEST_ENV, TestScenarioStackName } from './environment';
+import {
+	TEST_ENV,
+	TestScenarioStackName,
+	edgeFunctionName,
+} from './environment';
 import { AuthenticatorParams } from '../../../dist';
 
-/** AuthenticatorParams fields derived from CDK resources at deploy time */
-type DerivedAuthenticatorParams =
+/**
+ * AuthenticatorParams fields derived from CDK resources at deploy time. The
+ * stack writes them to SSM; the handler bundles the other fields.
+ */
+export type DerivedAuthenticatorParams =
 	| 'region'
 	| 'userPoolId'
 	| 'userPoolAppId'
@@ -49,14 +56,18 @@ export interface TestScenarioProps {
 	 */
 	managedLogin?: boolean;
 
-	/** Authenticator configuration (stack-derived fields are set automatically) */
+	/**
+	 * Authenticator configuration, bundled into the handler. The stack-derived
+	 * fields are read from SSM.
+	 */
 	authenticatorParams: Omit<AuthenticatorParams, DerivedAuthenticatorParams>;
 }
 
 /**
  * CDK Stack for cognito-at-edge integration testing.
  * Creates CloudFront + Lambda@Edge + Cognito infrastructure per test scenario.
- * Lambda config is stored in SSM Parameter Store and cached after first cold start.
+ * The stack-derived Lambda config is stored in SSM Parameter Store, and the
+ * handler caches the Authenticator after its first cold start.
  */
 export class TestScenarioStack extends cdk.Stack {
 	/** The Lambda@Edge function; CiRoleStack grants the CI role access to it. */
@@ -108,7 +119,7 @@ export class TestScenarioStack extends cdk.Stack {
 			runtime: Runtime.NODEJS_24_X,
 			entry: path.join(__dirname, 'function.ts'),
 			handler: 'handler',
-			functionName: `CognitoAtEdgeTest-${config.testScenario}`,
+			functionName: edgeFunctionName(config.testScenario),
 			bundling: {
 				externalModules: ['@aws-sdk/*'],
 			},
@@ -161,14 +172,14 @@ export class TestScenarioStack extends cdk.Stack {
 			});
 		}
 
-		// SSM Parameter Store for Lambda@Edge config
-		// Lambda@Edge doesn't support environment variables, so we store
-		// the Authenticator config in SSM and read it on cold start.
-		const ssmParamName = `/CognitoAtEdgeTest-${config.testScenario}/config`;
+		// Lambda@Edge doesn't support environment variables, so the handler
+		// reads the stack-derived config from SSM on cold start. The static
+		// authenticatorParams are bundled into the handler instead (see
+		// function.ts), so that deploy:test:lambda picks up changes to them.
+		const ssmParamName = `/${edgeFunctionName(config.testScenario)}/config`;
 		new StringParameter(this, 'LambdaConfig', {
 			parameterName: ssmParamName,
 			stringValue: JSON.stringify({
-				...config.authenticatorParams,
 				region: 'us-east-1',
 				userPoolId: cognitoUserPool.userPoolId,
 				userPoolAppId: cognitoUserPoolClient.userPoolClientId,
