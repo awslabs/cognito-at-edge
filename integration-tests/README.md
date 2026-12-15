@@ -40,7 +40,7 @@ Planned:
 
 ### Prerequisites
 
-- Node.js 22.6+ (the scripts run TypeScript with `--experimental-strip-types`; CI uses Node.js 24)
+- Node.js 22.22.1+ (CI uses Node.js 24)
 - AWS credentials for a test account, in any form the AWS CLI and SDK pick up (profile, environment variables, SSO)
 - The `zip` command (`deploy:test:lambda` packages the bundle with it)
 - The system libraries Playwright's browsers need. On Ubuntu and Debian, install them once with `sudo npx playwright install-deps chromium firefox webkit`; Playwright prints the missing ones when it installs the browsers. Other Linux distributions, such as Amazon Linux, can run Chromium and Firefox but usually not WebKit: run the WebKit projects in CI, or in the Playwright Docker image (see [Run Tests](#5-run-tests)). There, `npm run test:integration:setup` prints a "Host system is missing dependencies to run browsers" warning with an `apt-get` command. It is expected and needs no fix: the missing libraries are WebKit's, and Playwright's WebKit build also needs a newer glibc than Amazon Linux 2023 has (2.38, against 2.34), so installing packages would not make it run. The setup still succeeds.
