@@ -48,8 +48,13 @@ export function describeSessionTests(): void {
 				page.context(),
 				infrastructure.distributionUrl,
 			);
-			expect(after.idToken).toBeTruthy();
-			expect(after.idToken).not.toBe(before.idToken);
+			// Assert on booleans, so a failure cannot print token values into
+			// the logs and the report.
+			expect(after.idToken, 'idToken cookie to be set').toBeTruthy();
+			expect(
+				after.idToken !== before.idToken,
+				'idToken cookie to be replaced with a new token',
+			).toBe(true);
 
 			await page.goto(infrastructure.distributionUrl, {
 				waitUntil: 'domcontentloaded',
@@ -126,7 +131,11 @@ export function describeSessionTests(): void {
 				page.context(),
 				infrastructure.distributionUrl,
 			);
-			expect(cookies).toStrictEqual({});
+			// Compare the cookie names only, so a failure cannot print token
+			// values into the logs and the report.
+			expect(Object.keys(cookies), 'auth cookies left after logout').toEqual(
+				[],
+			);
 
 			// Without cookies, the next request starts a new login.
 			expectRedirectToCognito(

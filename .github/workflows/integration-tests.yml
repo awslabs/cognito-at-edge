@@ -96,10 +96,14 @@ jobs:
         if: always()
         run: npm run test:integration:teardown
 
-      # Traces and videos are disabled on CI (playwright.config.ts) because they
-      # record the temporary test password and Cognito tokens. The upload holds
-      # the HTML report, screenshots and test-results.json. test-environment.json
-      # (the temporary passwords) is deleted by teardown and is not uploaded.
+      # Any signed-in GitHub user can download this artifact. It holds the HTML
+      # report, failure screenshots and test-results.json. Traces and videos,
+      # which record form input and network traffic, are disabled on CI
+      # (playwright.config.ts). The tests keep credentials and tokens out of
+      # step titles and assertion messages (see integration-tests/README.md).
+      # Failure screenshots can still show the test username. Teardown deletes
+      # the users and test-environment.json (the temporary passwords), which is
+      # not uploaded.
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

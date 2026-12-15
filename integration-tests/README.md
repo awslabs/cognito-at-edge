@@ -155,7 +155,13 @@ While the label is on, every push starts a new run that waits for approval again
 4. Create temporary Cognito users with `npm run test:integration:setup`.
 5. Run Playwright tests with `npm run test:integration`.
 6. Delete temporary users with `npm run test:integration:teardown` (always runs, even on test failure).
-7. Upload the Playwright HTML report (with failure screenshots) and `test-results.json` as the `integration-test-results` artifact, kept 3 days. Anyone with read access to the repository can download it, so Playwright traces and videos, which record the test password and Cognito tokens, are turned off when `CI` is set.
+7. Upload the Playwright HTML report (with failure screenshots) and `test-results.json` as the `integration-test-results` artifact, kept 3 days. On this public repository any signed-in GitHub user can download it, so the tests keep passwords and tokens out of it:
+   - Playwright traces and videos, which record form input and network traffic, are turned off when `CI` is set.
+   - The login page object sets the username and password with `locator.evaluate()` instead of `fill()`, because the report keeps every step title and `fill()` steps are titled `Fill "<value>"`.
+   - Assertions on tokens compare them first and assert on the result, so a failure message cannot contain a token.
+
+   Failure screenshots and error context still show what the page displayed when a test failed, such as the test username on the login page. The temporary users are deleted before the upload. When you add a test, keep secret values out of `fill()`, `type()`, `press()`, step titles and `expect()` arguments.
+
 8. For PR runs and manual runs with `pr_number`, a separate job without AWS access posts a summary comment on the PR (pass/fail counts, duration, run link).
 
 Runs share the test stacks, so the test job never runs two at once. It uses job-level `concurrency: integration-tests` with `queue: max`, so waiting runs queue up instead of the newest one cancelling the others, and runs whose test job is skipped never join the queue.
