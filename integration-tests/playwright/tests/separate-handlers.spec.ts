@@ -14,6 +14,7 @@ import {
 	corruptIdToken,
 	corruptRefreshToken,
 	expectRedirectToCognito,
+	expectSignedIn,
 	getWithoutRedirect,
 	loginAt,
 	setCookieNames,
@@ -59,16 +60,7 @@ test.describe('handleSignIn', () => {
 		const parseAuth = requests.find((u) => u.pathname === PARSE_AUTH_PATH);
 		expect(parseAuth?.searchParams.get('code')).toBeTruthy();
 		expect(new URL(page.url()).pathname).toBe('/');
-		await expect(page.locator('h1')).toContainText('Hello World');
-
-		const cookies = await getAuthCookies(
-			page.context(),
-			infrastructure.distributionUrl,
-		);
-		expect(cookies.idToken).toBeTruthy();
-		expect(cookies.accessToken).toBeTruthy();
-		expect(cookies.refreshToken).toBeTruthy();
-		expect(cookies.lastAuthUser).toBe(testUser.sub);
+		await expectSignedIn(page, infrastructure, testUser);
 	});
 
 	test('redirects a signed-in user to redirect_uri without going to Cognito', async ({

@@ -7,7 +7,7 @@
  */
 import { test, expect } from '../fixtures';
 import { CognitoLoginPage } from '../pages/cognito-login-page';
-import { getAuthCookies } from '../utils/cookie-helpers';
+import { expectSignedIn } from '../utils/auth-flows';
 import { describeSessionTests } from './session-tests';
 
 test.describe('Basic Authentication Flow', () => {
@@ -38,23 +38,13 @@ test.describe('Basic Authentication Flow', () => {
 		const cognitoLogin = new CognitoLoginPage(page);
 		await cognitoLogin.login(testUser.username, testUser.password);
 
-		// 3. Should redirect back to the distribution and show content
+		// 3. Should redirect back to the distribution, signed in
 		await page.waitForURL(`${infrastructure.distributionUrl}/**`, {
 			timeout: 30000,
 		});
-		await expect(page.locator('h1')).toContainText('Hello World');
+		await expectSignedIn(page, infrastructure, testUser);
 
-		// 4. Verify auth cookies are set
-		const cookies = await getAuthCookies(
-			page.context(),
-			infrastructure.distributionUrl,
-		);
-		expect(cookies.idToken).toBeTruthy();
-		expect(cookies.accessToken).toBeTruthy();
-		expect(cookies.refreshToken).toBeTruthy();
-		expect(cookies.lastAuthUser).toBe(testUser.sub);
-
-		// 5. Default config sets cookie domain — should have leading dot
+		// 4. Default config sets cookie domain — should have leading dot
 		const allCookies = await page
 			.context()
 			.cookies(infrastructure.distributionUrl);
