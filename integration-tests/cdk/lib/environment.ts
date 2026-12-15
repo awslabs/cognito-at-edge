@@ -9,3 +9,15 @@ export const TEST_ENV: Environment = {
 	account: process.env.CDK_DEFAULT_ACCOUNT,
 	region: 'us-east-1',
 };
+
+/**
+ * Prefix of every test scenario stack name. The deploy:test and destroy:test
+ * scripts and the CI role's CloudFormation permission match on it, and it
+ * keeps the test stacks apart from the CI role stack (`CognitoAtEdge-CiRole`).
+ *
+ * Kept here rather than in TestScenarioStack.ts, which imports the library
+ * from dist/, so that CiRoleStack and its unit test work without a build.
+ */
+export const STACK_NAME_PREFIX = 'CognitoAtEdgeTest-';
+
+export type TestScenarioStackName = `${typeof STACK_NAME_PREFIX}${string}`;

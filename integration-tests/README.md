@@ -28,7 +28,7 @@ Planned:
 
 ### Adding a Test Scenario
 
-1. Add an entry to `SCENARIOS` in `scenarios.ts`. The CDK app, the scripts and `playwright.config.ts` all read this list. The stack name must start with `CognitoAtEdgeTest-` (`STACK_NAME_PREFIX`); the type of `stackName` enforces it.
+1. Add an entry to `SCENARIOS` in `scenarios.ts`. The CDK app, the scripts and `playwright.config.ts` all read this list. The stack name must start with `CognitoAtEdgeTest-` (`STACK_NAME_PREFIX` in `cdk/lib/environment.ts`); the type of `stackName` enforces it.
 2. Add the tests as `playwright/tests/<testScenario>.spec.ts`. Playwright creates one project per scenario and runs that file against its distribution.
 3. Deploy the new stack with `npm run deploy:test`.
 4. Redeploy the CI role so it can update the new Lambda@Edge function: `npx cdk deploy CognitoAtEdge-CiRole`, with the same administrator credentials as in [One-Time Setup](#one-time-setup). Until then, CI runs fail with an access denied error on the new function.
@@ -52,14 +52,17 @@ npm install
 Deploy all test scenario stacks (one-time setup, ~30-40 minutes):
 
 ```bash
+# Build the library: the CDK app bundles the Lambda@Edge handler from dist/,
+# and every cdk command, including bootstrap, synthesizes the app
+npm run build
+
 # Bootstrap the AWS account and region for CDK usage, if not already done
 npx cdk bootstrap
 
 # Build the library and deploy all test scenario stacks
 npm run deploy:test
 
-# Or deploy stacks individually (build the library first)
-npm run build
+# Or deploy stacks individually, after npm run build
 npx cdk deploy CognitoAtEdgeTest-BasicAuth
 npx cdk deploy CognitoAtEdgeTest-ClientSecret
 ```

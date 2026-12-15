@@ -15,6 +15,7 @@
 	],
 	"scripts": {
 		"build": "tsc",
+		"prelint": "npm run build",
 		"lint": "eslint --cache .",
 		"test": "jest --coverage",
 		"test:integration": "playwright test",
