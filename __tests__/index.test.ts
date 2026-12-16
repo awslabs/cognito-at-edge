@@ -1188,7 +1188,7 @@ describe('handle', () => {
 			response: 'toto',
 		});
 		const request = getCloudfrontRequest();
-		request.Records[0].cf.request.querystring = 'code=54fe5f4e&state=/lol';
+		request.Records[0].cf.request.querystring = 'x=1&y=two';
 
 		const result = await authenticator.handle(request);
 
@@ -1196,6 +1196,28 @@ describe('handle', () => {
 		expect(spyGetTokensFromCookie).toHaveBeenCalledTimes(1);
 		expect(spyJwtVerify).toHaveBeenCalledTimes(1);
 		expect(spyFetchTokensFromRefreshToken).toHaveBeenCalledTimes(1);
+		expect(spyGetRedirectResponse).toHaveBeenCalledWith(
+			tokenData,
+			'd111111abcdef8.cloudfront.net',
+			'/lol?x=1&y=two',
+		);
+	});
+
+	test('should redirect to the uri without a query string after a refresh if the request has none', async () => {
+		spyJwtVerify.mockRejectedValueOnce(new Error());
+		spyGetTokensFromCookie.mockReturnValueOnce({
+			refreshToken: tokenData.refresh_token,
+		});
+		spyFetchTokensFromRefreshToken.mockResolvedValueOnce(tokenData);
+		spyGetRedirectResponse.mockReturnValueOnce({
+			response: 'toto',
+		});
+		const request = getCloudfrontRequest();
+		request.Records[0].cf.request.querystring = '';
+
+		const result = await authenticator.handle(request);
+
+		expect(result).toStrictEqual({ response: 'toto' });
 		expect(spyGetRedirectResponse).toHaveBeenCalledWith(
 			tokenData,
 			'd111111abcdef8.cloudfront.net',
@@ -1320,7 +1342,7 @@ describe('handle', () => {
 					{
 						key: 'Location',
 						value:
-							'https://my-cognito-domain.auth.us-east-1.amazoncognito.com/authorize?redirect_uri=https%3A%2F%2Fd111111abcdef8.cloudfront.net&response_type=code&client_id=123456789qwertyuiop987abcd&state=L2xvbD8_cGFyYW09MQ',
+							'https://my-cognito-domain.auth.us-east-1.amazoncognito.com/authorize?redirect_uri=https%3A%2F%2Fd111111abcdef8.cloudfront.net&response_type=code&client_id=123456789qwertyuiop987abcd&state=L2xvbD9wYXJhbT0x',
 					},
 				],
 				'cache-control': [
@@ -1363,7 +1385,7 @@ describe('handle', () => {
 					{
 						key: 'Location',
 						value:
-							'https://my-cognito-domain.auth.us-east-1.amazoncognito.com/authorize?redirect_uri=https%3A%2F%2Fd111111abcdef8.cloudfront.net%2Fcustom%2Flogin%2Fpath&response_type=code&client_id=123456789qwertyuiop987abcd&state=L2xvbD8_cGFyYW09MQ',
+							'https://my-cognito-domain.auth.us-east-1.amazoncognito.com/authorize?redirect_uri=https%3A%2F%2Fd111111abcdef8.cloudfront.net%2Fcustom%2Flogin%2Fpath&response_type=code&client_id=123456789qwertyuiop987abcd&state=L2xvbD9wYXJhbT0x',
 					},
 				],
 				'cache-control': [
@@ -2070,7 +2092,7 @@ const getCloudfrontRequest = () =>
 							inputTruncated: false,
 						},
 						clientIp: '2001:0db8:85a3:0:0:8a2e:0370:7334',
-						querystring: '?param=1',
+						querystring: 'param=1',
 						uri: '/lol',
 						method: 'GET',
 						headers: {

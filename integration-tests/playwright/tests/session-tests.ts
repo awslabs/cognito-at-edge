@@ -67,12 +67,6 @@ export function describeSessionTests(): void {
 			infrastructure,
 			testUser,
 		}) => {
-			// Known bug: handle() redirects to request.uri after a refresh,
-			// dropping the query string (login keeps it, through `state`).
-			// https://github.com/awslabs/cognito-at-edge/issues/110. Remove this
-			// line once that issue is fixed.
-			test.fail();
-
 			await loginAt(page, infrastructure, testUser);
 			await corruptIdToken(page.context(), infrastructure.distributionUrl);
 
