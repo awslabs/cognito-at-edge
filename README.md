@@ -24,6 +24,8 @@ The preferred way to install the AWS cognito-at-edge for Node.js is to use the [
 npm install cognito-at-edge
 ```
 
+cognito-at-edge requires Node.js 22 or later, so give your Lambda@Edge function the Node.js 22.x runtime or a later one.
+
 ### Usage
 
 To use the package, you must create a [Lambda@Edge function](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/lambda-at-the-edge.html) and associate it with the CloudFront distribution's _viewer request_ events.

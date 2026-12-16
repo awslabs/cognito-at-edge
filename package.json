@@ -43,7 +43,7 @@
 		"@playwright/test": "^1.58.2",
 		"@types/aws-lambda": "^8.10.160",
 		"@types/jest": "^30.0.0",
-		"@types/node": "^20.19.33",
+		"@types/node": "^22.20.8",
 		"aws-cdk": "^2.1105.0",
 		"aws-cdk-lib": "^2.261.0",
 		"constructs": "^10.4.5",
@@ -64,7 +64,7 @@
 		"typescript-eslint": "^8.54.0"
 	},
 	"engines": {
-		"node": ">=18.0.0"
+		"node": ">=22.0.0"
 	},
 	"keywords": [
 		"aws",
