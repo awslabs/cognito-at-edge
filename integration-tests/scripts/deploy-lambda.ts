@@ -46,7 +46,15 @@ import { SCENARIOS, getStackOutputs } from './lib/stack-outputs.ts';
 
 const REGION = 'us-east-1';
 const lambda = new LambdaClient({ region: REGION });
-const cloudfront = new CloudFrontClient({ region: REGION });
+// The scenarios update their distributions in parallel, and CloudFront's
+// control plane API throttles bursts of calls from one account
+// (`Throttling: Rate exceeded`). Retry with more attempts than the default
+// 3, and let adaptive mode slow this client down once it is throttled.
+const cloudfront = new CloudFrontClient({
+	region: REGION,
+	maxAttempts: 10,
+	retryMode: 'adaptive',
+});
 
 /** Bundle the Lambda function using esbuild (same as CDK's NodejsFunction). */
 function bundleLambda(): Buffer {
