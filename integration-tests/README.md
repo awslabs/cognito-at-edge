@@ -177,12 +177,7 @@ While the label is on, every push starts a new run that waits for approval again
 4. Create temporary Cognito users with `npm run test:integration:setup`.
 5. Run Playwright tests with `npm run test:integration`: every scenario in Chromium, Firefox and WebKit, one test at a time (`workers: 1` on CI). The browsers and their system libraries are installed before the job gets AWS credentials (`npx playwright install --with-deps`).
 6. Delete temporary users with `npm run test:integration:teardown` (always runs, even on test failure).
-7. Upload the Playwright HTML report (with failure screenshots) and `test-results.json` as the `integration-test-results` artifact, kept 3 days. On this public repository any signed-in GitHub user can download it, so the tests keep passwords and tokens out of it:
-   - Playwright traces and videos, which record form input and network traffic, are turned off when `CI` is set.
-   - The login page object sets the username and password with `locator.evaluate()` instead of `fill()`, because the report keeps every step title and `fill()` steps are titled `Fill "<value>"`.
-   - Assertions on tokens compare them first and assert on the result, so a failure message cannot contain a token.
-
-   Failure screenshots and error context still show what the page displayed when a test failed, such as the test username on the login page. The temporary users are deleted before the upload. When you add a test, keep secret values out of `fill()`, `type()`, `press()`, step titles and `expect()` arguments.
+7. Upload the Playwright HTML report (with failure screenshots) and `test-results.json` as the `integration-test-results` artifact, kept 3 days. On this public repository any signed-in GitHub user can download it. Traces and videos, which record form input and network traffic, are turned off when `CI` is set. The tests keep passwords and tokens out of step titles and assertion messages, but a failure screenshot can still show the username, and the page snapshot in `error-context.md` the password. Those passwords and tokens belong to the temporary users, which step 6 deletes before the upload. If it fails, the job fails, and the next run's teardown deletes the leftover users.
 
 8. For PR runs and manual runs with `pr_number`, a separate `report` job without AWS access posts the `integration-tests/result` commit status (on the PR's head commit, or on `sha` for manual runs) and a summary comment on the PR (pass/fail counts, duration, run link). It is the only job with `statuses: write`, and it does not run when the test job is skipped.
 

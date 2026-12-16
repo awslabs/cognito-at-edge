@@ -152,8 +152,12 @@ export async function loginUntilCallback(
 				const response = await route.fetch({ maxRedirects: 0 });
 				const location = response.headers().location;
 				if (response.status() !== 302 || !location) {
+					// Without the query string, which can hold an authorization code.
+					const target = location
+						? new URL(location, response.url()).pathname
+						: 'none';
 					throw new Error(
-						`Expected Cognito to answer the login POST with a 302, got ${response.status()} (Location: ${location})`,
+						`Expected Cognito to answer the login POST with a 302, got ${response.status()} (Location path: ${target})`,
 					);
 				}
 				resolveCallback(new URL(location));
