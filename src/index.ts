@@ -773,6 +773,17 @@ export class Authenticator {
 	}
 
 	/**
+	 * Get the path of a request, with its query string if it has one.
+	 * @param  {CloudFrontRequest}  request The original request
+	 * @return {string} The request URI, followed by `?` and the query string if not empty.
+	 */
+	_getRequestPath(request: CloudFrontRequest): string {
+		return request.querystring
+			? `${request.uri}?${request.querystring}`
+			: request.uri;
+	}
+
+	/**
 	 * Get redirect to cognito userpool response
 	 * @param  {CloudFrontRequest}  request The original request
 	 * @param  {string}  redirectURI Redirection URI.
@@ -782,10 +793,7 @@ export class Authenticator {
 		request: CloudFrontRequest,
 		redirectURI: string,
 	): CloudFrontResultResponse {
-		let redirectPath = request.uri;
-		if (request.querystring && request.querystring !== '') {
-			redirectPath += '?' + request.querystring;
-		}
+		const redirectPath = this._getRequestPath(request);
 
 		let csrfTokens: CSRFTokens = {};
 		let state: string | undefined;
@@ -937,7 +945,11 @@ export class Authenticator {
 						redirectURI,
 						tokens.refreshToken,
 					).then((tokens) =>
-						this._getRedirectResponse(tokens, cfDomain, request.uri),
+						this._getRedirectResponse(
+							tokens,
+							cfDomain,
+							this._getRequestPath(request),
+						),
 					);
 				} else {
 					throw err;
