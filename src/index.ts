@@ -1043,6 +1043,19 @@ export class Authenticator {
 
 			const requestParams = parse(request.querystring);
 			if (requestParams.code) {
+				if (this._csrfProtection) {
+					// Same check as in handleParseAuth, before exchanging the code
+					try {
+						this._validateCSRFCookies(request);
+					} catch (csrfErr) {
+						// The response stays generic: error details are for the logs only.
+						this._logger.debug({
+							msg: 'Invalid CSRF cookies, not exchanging the code for tokens',
+							err: csrfErr instanceof Error ? csrfErr.message : String(csrfErr),
+						});
+						return { ...BAD_REQUEST_RESPONSE };
+					}
+				}
 				const fetchTokens = this._csrfProtection
 					? this._fetchTokensFromCode(
 							redirectURI,

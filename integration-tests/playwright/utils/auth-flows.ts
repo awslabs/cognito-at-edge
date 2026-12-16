@@ -135,6 +135,47 @@ export async function loginUntilCallback(
 	testUser: TestUser,
 	path = '/',
 ): Promise<URL> {
+	return loginFrom(
+		page,
+		infrastructure,
+		testUser,
+		`${infrastructure.distributionUrl}${path}`,
+	);
+}
+
+/**
+ * Like loginUntilCallback, but log in through Cognito's /authorize without the
+ * code_challenge the distribution sends: Cognito still issues a code. The
+ * page keeps the CSRF cookies of this login.
+ */
+export async function loginWithoutCodeChallenge(
+	page: Page,
+	infrastructure: InfrastructureInfo,
+	testUser: TestUser,
+): Promise<URL> {
+	const redirect = await getWithoutRedirect(page.context(), infrastructure);
+	expectRedirectToCognito(redirect);
+	const authorize = new URL(redirect.headers().location);
+	expect(authorize.searchParams.get('code_challenge')).toBeTruthy();
+	authorize.searchParams.delete('code_challenge');
+	authorize.searchParams.delete('code_challenge_method');
+	const callback = await loginFrom(
+		page,
+		infrastructure,
+		testUser,
+		authorize.toString(),
+	);
+	expect(callback.searchParams.get('code')).toBeTruthy();
+	return callback;
+}
+
+/** Open `startUrl`, log in and return the callback URL (see loginUntilCallback). */
+async function loginFrom(
+	page: Page,
+	infrastructure: InfrastructureInfo,
+	testUser: TestUser,
+	startUrl: string,
+): Promise<URL> {
 	let resolveCallback!: (url: URL) => void;
 	let rejectCallback!: (error: unknown) => void;
 	const callback = new Promise<URL>((resolve, reject) => {
@@ -169,9 +210,7 @@ export async function loginUntilCallback(
 		},
 	);
 
-	await page.goto(`${infrastructure.distributionUrl}${path}`, {
-		waitUntil: 'domcontentloaded',
-	});
+	await page.goto(startUrl, { waitUntil: 'domcontentloaded' });
 	await new CognitoLoginPage(page).login(testUser.username, testUser.password);
 
 	// Fail with a clear message, instead of at the test timeout, if the login

@@ -4,8 +4,9 @@
  * Same configuration as basic-auth, plus csrfProtection with a
  * nonceSigningSecret that the stack generates. Checks the nonce, nonceHmac and
  * pkce cookies across the login flow, that a callback whose state or cookies
- * don't match is rejected, that Cognito enforces PKCE, and that a deep link
- * survives login.
+ * don't match is rejected (including another browser's code: login CSRF), that
+ * Cognito refuses a wrong code verifier for a code issued with a code
+ * challenge, and that a deep link survives login.
  *
  * Known bugs, marked test.fail() below:
  *
@@ -16,13 +17,6 @@
  *   URL and the deep link is lost.
  *   https://github.com/awslabs/cognito-at-edge/issues/120 and
  *   https://github.com/awslabs/cognito-at-edge/issues/108 (fix in #154).
- * - Validation bug: handle() never calls _validateCSRFCookies (only
- *   handleParseAuth does), so it accepts a callback with a tampered state or
- *   without the nonce cookies: it sets the session cookies (login CSRF) and
- *   redirects to `https://<domain>/<redirect_uri from the state>`.
- *   https://github.com/awslabs/cognito-at-edge/issues/121 (fix in #157).
- *   handle() does require the pkce cookie, and for a code issued with a
- *   code_challenge, Cognito refuses to exchange it without the right verifier.
  */
 import { createHash, randomBytes } from 'crypto';
 import { APIResponse, BrowserContext } from '@playwright/test';
@@ -35,6 +29,7 @@ import {
 	expectRedirectToCognito,
 	getWithoutRedirect,
 	loginUntilCallback,
+	loginWithoutCodeChallenge,
 	setCookieNames,
 } from '../utils/auth-flows';
 
@@ -248,19 +243,13 @@ test.describe('CSRF Protection', () => {
 	test.describe('rejects the callback', () => {
 		/**
 		 * Assert the callback was rejected with a 400 and no session, as
-		 * handleParseAuth already does (and other OAuth clients such as auth0's
-		 * express-openid-connect).
-		 *
-		 * Validation bug: handle() accepts these callbacks with a 302 and the
-		 * session cookies. https://github.com/awslabs/cognito-at-edge/issues/121.
-		 * Remove the test.fail() line once it is fixed.
+		 * handleParseAuth does.
 		 */
 		async function expectRejected(
 			context: BrowserContext,
 			url: string,
 			response: APIResponse,
 		) {
-			test.fail();
 			expect(response.status()).toBe(400);
 			await expectNoSession(context, url, response);
 		}
@@ -328,7 +317,54 @@ test.describe('CSRF Protection', () => {
 			);
 		});
 
-		for (const suffix of ['nonce', 'nonceHmac'] as const) {
+		test('when the code comes from another browser', async ({
+			page,
+			browser,
+			infrastructure,
+			testUser,
+		}) => {
+			// Another login, in another browser, without the code challenge
+			const other = await browser.newContext();
+			let callback: URL;
+			try {
+				callback = await loginWithoutCodeChallenge(
+					await other.newPage(),
+					infrastructure,
+					testUser,
+				);
+			} finally {
+				await other.close();
+			}
+
+			// This browser has the CSRF cookies of its own login, then opens the
+			// callback of the other login.
+			expectRedirectToCognito(
+				await getWithoutRedirect(page.context(), infrastructure),
+			);
+			const ownCookies = await getCsrfCookies(
+				page.context(),
+				infrastructure.distributionUrl,
+			);
+			expect(Object.keys(ownCookies).sort()).toStrictEqual(
+				[...CSRF_COOKIE_SUFFIXES].sort(),
+			);
+			const otherState = callback.searchParams.get('state') ?? '';
+			expect(decodeCsrfState(otherState).nonce).not.toBe(
+				ownCookies.nonce?.value,
+			);
+			const response = await getWithoutRedirect(
+				page.context(),
+				infrastructure,
+				pathOf(callback),
+			);
+			await expectRejected(
+				page.context(),
+				infrastructure.distributionUrl,
+				response,
+			);
+		});
+
+		for (const suffix of CSRF_COOKIE_SUFFIXES) {
 			test(`when the ${suffix} cookie is missing`, async ({
 				page,
 				infrastructure,
@@ -364,35 +400,11 @@ test.describe('CSRF Protection', () => {
 
 	test.describe('PKCE: the code is not exchanged', () => {
 		/*
-		 * handle() doesn't check the nonce cookies (#121), but it refuses a
-		 * callback without the pkce cookie, and Cognito rejects a wrong code
-		 * verifier. Either way handle() throws, so the status comes from the test
-		 * handler's error response: only check that no session was created.
+		 * The nonce cookies are valid, so handle() exchanges the code, and
+		 * Cognito rejects the wrong code verifier. handle() then throws, so the
+		 * status comes from the test handler's error response: only check that
+		 * no session was created.
 		 */
-		test('when the pkce cookie is missing', async ({
-			page,
-			infrastructure,
-			testUser,
-		}) => {
-			const callback = await loginUntilCallback(page, infrastructure, testUser);
-			await page.context().clearCookies({ name: /\.pkce$/ });
-			expect(
-				(await getCsrfCookies(page.context(), infrastructure.distributionUrl))
-					.pkce,
-			).toBeUndefined();
-
-			const response = await getWithoutRedirect(
-				page.context(),
-				infrastructure,
-				pathOf(callback),
-			);
-			await expectNoSession(
-				page.context(),
-				infrastructure.distributionUrl,
-				response,
-			);
-		});
-
 		test('when the pkce cookie holds another code verifier', async ({
 			page,
 			infrastructure,
