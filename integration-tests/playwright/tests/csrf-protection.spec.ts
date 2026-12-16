@@ -129,10 +129,14 @@ test.describe('CSRF Protection', () => {
 			),
 		);
 
-		// The CSRF cookies are single use: the callback expires them.
+		// The CSRF cookies are single use: the callback expires them. Compare
+		// the names only, so a failure cannot print the PKCE code verifier.
 		expect(
-			await getCsrfCookies(page.context(), infrastructure.distributionUrl),
-		).toStrictEqual({});
+			Object.keys(
+				await getCsrfCookies(page.context(), infrastructure.distributionUrl),
+			),
+			'CSRF cookies left after the callback',
+		).toEqual([]);
 		const session = await getAuthCookies(
 			page.context(),
 			infrastructure.distributionUrl,
@@ -215,7 +219,11 @@ test.describe('CSRF Protection', () => {
 			expect(setCookieNames(response)).not.toContainEqual(
 				expect.stringMatching(/\.idToken$/),
 			);
-			expect(await getAuthCookies(context, url)).toStrictEqual({});
+			// Compare the cookie names only, so a failure cannot print tokens.
+			expect(
+				Object.keys(await getAuthCookies(context, url)),
+				'auth cookies set by the rejected callback',
+			).toEqual([]);
 		}
 
 		test('when the state is tampered with', async ({
