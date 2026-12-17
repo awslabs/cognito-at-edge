@@ -1070,23 +1070,35 @@ export class Authenticator {
 						return { ...BAD_REQUEST_RESPONSE };
 					}
 				}
-				const fetchTokens = this._csrfProtection
-					? this._fetchTokensFromCode(
-							redirectURI,
-							requestParams.code as string,
-							this._getCodeVerifierFromCookie(request.headers.cookie),
-						)
-					: this._fetchTokensFromCode(
-							redirectURI,
-							requestParams.code as string,
-						);
-				return fetchTokens.then((tokens) =>
-					this._getRedirectResponse(
+				try {
+					const tokens = await this._fetchTokensFromCode(
+						redirectURI,
+						requestParams.code as string,
+						this._csrfProtection
+							? this._getCodeVerifierFromCookie(request.headers.cookie)
+							: undefined,
+					);
+					return await this._getRedirectResponse(
 						tokens,
 						cfDomain,
 						this._getRedirectUriFromState(requestParams.state as string),
-					),
-				);
+					);
+				} catch (exchangeErr) {
+					// As in handleParseAuth, e.g. for a code that was already used: the
+					// response stays generic, error details are for the logs only.
+					this._logger.debug({
+						msg: 'Unable to exchange code for tokens',
+						err:
+							exchangeErr instanceof Error
+								? exchangeErr.message
+								: String(exchangeErr),
+						// Cognito's error, e.g. invalid_grant or invalid_request
+						...(axios.isAxiosError(exchangeErr) && {
+							response: exchangeErr.response?.data as unknown,
+						}),
+					});
+					return { ...BAD_REQUEST_RESPONSE };
+				}
 			} else {
 				return this._getRedirectToCognitoUserPoolResponse(request, redirectURI);
 			}

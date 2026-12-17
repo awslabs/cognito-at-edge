@@ -1577,6 +1577,35 @@ describe('handle', () => {
 		);
 	});
 
+	test('should return a generic 400 if the code exchange fails', async () => {
+		spyJwtVerify.mockRejectedValueOnce(new Error());
+		spyGetTokensFromCode.mockRejectedValueOnce(
+			new AxiosError(
+				'Request failed with status code 400',
+				'ERR_BAD_REQUEST',
+				undefined,
+				undefined,
+				{
+					status: 400,
+					data: { error: 'invalid_grant' },
+				} as AxiosResponse,
+			),
+		);
+		const spyDebug = jest.spyOn(authenticator._logger, 'debug');
+		const request = getCloudfrontRequest();
+		request.Records[0].cf.request.querystring = 'code=54fe5f4e&state=L2xvbA';
+
+		const result = await authenticator.handle(request);
+
+		expect(result).toStrictEqual({ status: '400', body: 'Bad Request' });
+		expect(spyGetRedirectResponse).not.toHaveBeenCalled();
+		expect(spyDebug).toHaveBeenCalledWith({
+			msg: 'Unable to exchange code for tokens',
+			err: 'Request failed with status code 400',
+			response: { error: 'invalid_grant' },
+		});
+	});
+
 	test('should fetch and set token if code is present (custom redirect)', async () => {
 		const authenticatorWithCustomRedirect = new Authenticator({
 			region: 'us-east-1',
@@ -1607,6 +1636,7 @@ describe('handle', () => {
 		expect(spyFetchTokensFromCode).toHaveBeenCalledWith(
 			'https://d111111abcdef8.cloudfront.net/custom/login/path',
 			'54fe5f4e',
+			undefined,
 		);
 		expect(spyGetRedirectResponse).toHaveBeenCalledWith(
 			tokenData,
