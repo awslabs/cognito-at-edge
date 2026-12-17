@@ -153,15 +153,6 @@ test.describe('handleRefreshToken', () => {
 			'/refreshToken',
 		);
 		expect(response.status()).toBe(302);
-
-		// Known bug: handleRefreshToken passes the absolute redirect_uri (by
-		// default https://<host>) to _getRedirectResponse, which treats it as a
-		// path and prefixes https://<host>/, so Location is
-		// https://<host>/https://<host>. The unit tests mock _getRedirectResponse
-		// and don't catch it.
-		// https://github.com/awslabs/cognito-at-edge/issues/164. Remove this
-		// line once that issue is fixed.
-		test.fail();
 		expect(new URL(response.headers().location).href).toBe(
 			`${infrastructure.distributionUrl}/`,
 		);

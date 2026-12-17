@@ -1967,6 +1967,64 @@ describe('handleRefreshToken', () => {
 		expect(spyGetRedirectResponse).toHaveBeenCalledTimes(1);
 	});
 
+	describe('redirect location after refreshing the tokens', () => {
+		const refreshWithQuerystring = async (querystring: string) => {
+			spyGetTokensFromCookie.mockReturnValueOnce({
+				idToken: tokenData.id_token,
+				refreshToken: tokenData.refresh_token,
+			});
+			spyJwtVerify.mockResolvedValue(createMockCognitoPayload('toto'));
+			spyFetchTokensFromRefreshToken.mockResolvedValueOnce({
+				idToken: tokenData.id_token,
+				refreshToken: tokenData.refresh_token,
+				accessToken: tokenData.access_token,
+			});
+			const event = getCloudfrontRequest();
+			event.Records[0].cf.request.querystring = querystring;
+			const result = await authenticator.handleRefreshToken(event);
+			expect(result.status).toBe('302');
+			return result.headers?.location[0]?.value;
+		};
+
+		test('should redirect to the domain root by default', async () => {
+			expect(await refreshWithQuerystring('')).toBe(
+				'https://d111111abcdef8.cloudfront.net/',
+			);
+		});
+
+		test('should redirect to an absolute redirect_uri on the domain', async () => {
+			expect(
+				await refreshWithQuerystring(
+					`redirect_uri=${encodeURIComponent('https://d111111abcdef8.cloudfront.net/home?tab=1')}`,
+				),
+			).toBe('https://d111111abcdef8.cloudfront.net/home?tab=1');
+		});
+
+		test('should redirect to a redirect_uri path', async () => {
+			expect(
+				await refreshWithQuerystring(
+					`redirect_uri=${encodeURIComponent('/home?tab=1')}`,
+				),
+			).toBe('https://d111111abcdef8.cloudfront.net/home?tab=1');
+		});
+
+		test.each([
+			'https://malicious-site.com/phishing',
+			'//malicious-site.com/phishing',
+			'/\\malicious-site.com/phishing',
+			'http://d111111abcdef8.cloudfront.net/home',
+		])(
+			'should redirect to the domain root when redirect_uri is %s',
+			async (redirectUri) => {
+				expect(
+					await refreshWithQuerystring(
+						`redirect_uri=${encodeURIComponent(redirectUri)}`,
+					),
+				).toBe('https://d111111abcdef8.cloudfront.net/');
+			},
+		);
+	});
+
 	test('should redirect to cognito user pool if refresh token is invalid', async () => {
 		spyGetTokensFromCookie.mockReturnValueOnce({
 			refreshToken: tokenData.refresh_token,
