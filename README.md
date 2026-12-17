@@ -61,7 +61,7 @@ For an explanation of the interactions between CloudFront, Cognito and Lambda@Ed
   - `httpOnly` _boolean_ (Optional) Forbids JavaScript from accessing the cookies, defaults to false (eg: `false`). Note, if this is set to `true`, the cookies will not be accessible to Amplify auth if you are using it client side.
   - `sameSite` _Strict | Lax | None_ (Optional) Allows you to declare if your cookie should be restricted to a first-party or same-site context (eg: `SameSite=None`).
   - `parseAuthPath` _string_ (Optional) URI path used as redirect target after successful Cognito authentication (eg: `/oauth2/idpresponse`), defaults to the web domain root. Needs to be a path that is handled by the library. When using this parameter, you should also provide a value for `cookiePath` to ensure your cookies are available for the right paths.
-  - `cookiePath` _string_ (Optional) Sets Path attribute in cookies
+  - `cookiePath` _string_ (Optional) Sets Path attribute in the token cookies
   - `cookieDomain` _string_ (Optional) Sets the domain name used for the token cookies
   - `cookieSettingsOverrides` _object_ (Optional) Cookie settings overrides for different token cookies -- idToken, accessToken and refreshToken
     - `idToken` _CookieSettings_ (Optional) Setting overrides to use for idToken
@@ -74,7 +74,7 @@ For an explanation of the interactions between CloudFront, Cognito and Lambda@Ed
   - `logoutConfiguration` _object_ (Optional) Enables logout functionality
     - `logoutUri` _string_ URI path, which when matched with request, logs user out by revoking tokens and clearing cookies
     - `logoutRedirectUri` _string_ The URI to which the user is redirected to after logging them out
-  - `csrfProtection` _object_ (Optional) Enables CSRF protection: a signed nonce in the `state` param, which must match the nonce cookies and be at most 24 hours old, and PKCE (`S256`) for the authorization code exchange. The nonce and PKCE cookies use `cookiePath` (default `/`); if you set `cookiePath`, it must cover the redirect target (`parseAuthPath`, or the web domain root).
+  - `csrfProtection` _object_ (Optional) Enables CSRF protection: a signed nonce in the `state` param, which must match the nonce cookies and be at most 24 hours old, and PKCE (`S256`) for the authorization code exchange. Its cookies (nonce, nonce signature and PKCE code verifier) are `__Host-` cookies (`Secure`, `Path=/`, no `Domain`), whatever `cookiePath` is.
     - `nonceSigningSecret` _string_ Secret used for signing nonce cookies
   - `logLevel` _string_ (Optional) Logging level. Default: `'silent'`. One of `'fatal'`, `'error'`, `'warn'`, `'info'`, `'debug'`, `'trace'` or `'silent'`.
 

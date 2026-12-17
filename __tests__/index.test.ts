@@ -11,6 +11,7 @@ import { serializeCookie, SameSite } from '../src/util/cookie';
 import { parse } from 'querystring';
 import {
 	CSRF_CONFIG,
+	CSRFTokens,
 	generateCSRFTokens,
 	NONCE_COOKIE_NAME_SUFFIX,
 	NONCE_HMAC_COOKIE_NAME_SUFFIX,
@@ -587,15 +588,15 @@ describe('private functions', () => {
 				},
 				{
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${PKCE_COOKIE_NAME_SUFFIX}=; Path=${cookiePath}; Expires=${TEST_DATE.toUTCString()}; Secure`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${PKCE_COOKIE_NAME_SUFFIX}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure`,
 				},
 				{
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_COOKIE_NAME_SUFFIX}=; Path=${cookiePath}; Expires=${TEST_DATE.toUTCString()}; Secure`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_COOKIE_NAME_SUFFIX}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure`,
 				},
 				{
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_HMAC_COOKIE_NAME_SUFFIX}=; Path=${cookiePath}; Expires=${TEST_DATE.toUTCString()}; Secure`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_HMAC_COOKIE_NAME_SUFFIX}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure`,
 				},
 			]),
 		);
@@ -633,7 +634,7 @@ describe('private functions', () => {
 					NONCE_HMAC_COOKIE_NAME_SUFFIX,
 				].map((suffix) => ({
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${suffix}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${suffix}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure`,
 				})),
 			),
 		);
@@ -729,15 +730,15 @@ describe('private functions', () => {
 				},
 				{
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${PKCE_COOKIE_NAME_SUFFIX}=; Path=${cookiePath}; Expires=${TEST_DATE.toUTCString()}; Secure; HttpOnly`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${PKCE_COOKIE_NAME_SUFFIX}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure; HttpOnly`,
 				},
 				{
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_COOKIE_NAME_SUFFIX}=; Path=${cookiePath}; Expires=${TEST_DATE.toUTCString()}; Secure; HttpOnly`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_COOKIE_NAME_SUFFIX}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure; HttpOnly`,
 				},
 				{
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_HMAC_COOKIE_NAME_SUFFIX}=; Path=${cookiePath}; Expires=${TEST_DATE.toUTCString()}; Secure; HttpOnly`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_HMAC_COOKIE_NAME_SUFFIX}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure; HttpOnly`,
 				},
 			]),
 		);
@@ -835,7 +836,7 @@ describe('private functions', () => {
 			for (const [name, value] of Object.entries(tokensInCookie)) {
 				cookieHeaders.push({
 					key: 'cookie',
-					value: `${authenticator._cookieBase}.${name}=${String(value)}`,
+					value: `${authenticator._getCSRFCookieName(name as keyof CSRFTokens)}=${String(value)}`,
 				});
 			}
 			return {
@@ -933,6 +934,76 @@ describe('private functions', () => {
 			expect(() => {
 				authenticator._validateCSRFCookies(buildRequestFromTokens(tokens));
 			}).not.toThrow();
+		});
+
+		test.each([
+			[
+				'without the __Host- prefix',
+				(suffix: string) => `${authenticator._cookieBase}.${suffix}`,
+			],
+			[
+				'with another name ending like a CSRF cookie',
+				(suffix: string) =>
+					`__Host-${authenticator._cookieBase}.toto.${suffix}`,
+			],
+			[
+				'with a name that only decodes to a CSRF cookie name',
+				(suffix: string) => `%5F_Host-${authenticator._cookieBase}.${suffix}`,
+			],
+			[
+				'with a name that only trims to a CSRF cookie name',
+				// A no-break space, which browsers don't trim
+				(suffix: string) =>
+					`\u00A0__Host-${authenticator._cookieBase}.${suffix}`,
+			],
+		])('should ignore CSRF cookies %s', (_, cookieName) => {
+			const tokens = generateCSRFTokens('/', 'foo-bar');
+			const request = buildRequestFromTokens(tokens);
+			request.headers.cookie = Object.entries({
+				[NONCE_COOKIE_NAME_SUFFIX]: tokens.nonce,
+				[NONCE_HMAC_COOKIE_NAME_SUFFIX]: tokens.nonceHmac,
+				[PKCE_COOKIE_NAME_SUFFIX]: tokens.pkce,
+			}).map(([suffix, value]) => ({
+				key: 'cookie',
+				value: `${cookieName(suffix)}=${value}`,
+			}));
+
+			expect(
+				authenticator._getCSRFTokensFromCookie(request.headers.cookie),
+			).toStrictEqual({});
+			expect(() => {
+				authenticator._validateCSRFCookies(request);
+			}).toThrow("Your browser didn't send the nonce cookie along");
+		});
+
+		test('should not count a cookie whose name only decodes to a CSRF cookie name as a second one', () => {
+			const tokens = generateCSRFTokens('/', 'foo-bar');
+			const request = buildRequestFromTokens(tokens);
+			request.headers.cookie.push({
+				key: 'cookie',
+				value: `%5F_Host-${authenticator._cookieBase}.${NONCE_COOKIE_NAME_SUFFIX}=planted-value`,
+			});
+
+			expect(() => {
+				authenticator._validateCSRFCookies(request);
+			}).not.toThrow();
+		});
+
+		test.each([
+			NONCE_COOKIE_NAME_SUFFIX,
+			NONCE_HMAC_COOKIE_NAME_SUFFIX,
+			PKCE_COOKIE_NAME_SUFFIX,
+		])('should reject a request with two %s cookies', (suffix) => {
+			const tokens = generateCSRFTokens('/', 'foo-bar');
+			const request = buildRequestFromTokens(tokens);
+			request.headers.cookie.push({
+				key: 'cookie',
+				value: `${authenticator._getCSRFCookieName(suffix)}=planted-value`,
+			});
+
+			expect(() => {
+				authenticator._validateCSRFCookies(request);
+			}).toThrow(`The request has more than one ${suffix} cookie`);
 		});
 
 		test('should keep the pkce cookie value out of the CSRF debug logs', () => {
@@ -1122,6 +1193,40 @@ describe('private functions', () => {
 				'https://foobar.com',
 			);
 		});
+
+		test.each([
+			['the tokens are verified', true],
+			["the tokens can't be verified", false],
+		])(
+			'should clear the CSRF cookies with csrfProtection when %s',
+			async (_, verified) => {
+				const spyVerify = jest.spyOn(authenticator._jwtVerifier, 'verify');
+				if (verified) {
+					spyVerify.mockResolvedValueOnce(createMockCognitoPayload());
+				} else {
+					spyVerify.mockRejectedValueOnce(new Error());
+				}
+				authenticator._csrfProtection = {
+					nonceSigningSecret: 'foo-bar',
+				};
+				const response = await authenticator._clearCookies(
+					getCloudfrontRequest(),
+					{ idToken: tokenData.id_token },
+				);
+				expect(response.headers?.['set-cookie']).toStrictEqual(
+					expect.arrayContaining(
+						[
+							PKCE_COOKIE_NAME_SUFFIX,
+							NONCE_COOKIE_NAME_SUFFIX,
+							NONCE_HMAC_COOKIE_NAME_SUFFIX,
+						].map((suffix) => ({
+							key: 'Set-Cookie',
+							value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${suffix}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure`,
+						})),
+					),
+				);
+			},
+		);
 
 		test('should clear cookies and redirect to cf domain', async () => {
 			jest
@@ -1522,7 +1627,7 @@ describe('handle', () => {
 			request.querystring = `code=54fe5f4e&state=${state}`;
 			request.headers.cookie = Object.entries(cookies).map(([name, value]) => ({
 				key: 'cookie',
-				value: `${authenticator._cookieBase}.${name}=${value}`,
+				value: `${authenticator._getCSRFCookieName(name as keyof CSRFTokens)}=${value}`,
 			}));
 			return event;
 		};
@@ -1609,6 +1714,17 @@ describe('handle', () => {
 				(tokens) => buildCallback('/lol', cookiesOf(tokens)),
 			],
 			[
+				'a CSRF cookie is sent twice',
+				(tokens) => {
+					const event = buildCallback(tokens.state, cookiesOf(tokens));
+					event.Records[0].cf.request.headers.cookie.push({
+						key: 'cookie',
+						value: `${authenticator._getCSRFCookieName(NONCE_COOKIE_NAME_SUFFIX)}=${tokens.nonce}`,
+					});
+					return event;
+				},
+			],
+			[
 				'the nonce is older than nonceMaxAge',
 				(tokens) => {
 					jest.setSystemTime(
@@ -1653,23 +1769,48 @@ describe('handle', () => {
 		);
 	});
 
-	test('should set the CSRF cookies at the root path when cookiePath is not set', async () => {
-		spyJwtVerify.mockRejectedValueOnce(new Error());
-		authenticator._csrfProtection = {
-			nonceSigningSecret: 'foo-bar',
-		};
-		const request = getCloudfrontRequest();
-		request.Records[0].cf.request.uri = '/docs/guide/page';
+	test.each([
+		['cookiePath is not set', undefined],
+		['cookiePath is set', '/docs'],
+	])(
+		'should set the CSRF cookies as __Host- cookies at the root path when %s',
+		async (_, cookiePath) => {
+			const csrfAuthenticator = new TestAuthenticator({
+				region: 'us-east-1',
+				userPoolId: 'us-east-1_abcdef123',
+				userPoolAppId: '123456789qwertyuiop987abcd',
+				userPoolDomain: 'my-cognito-domain.auth.us-east-1.amazoncognito.com',
+				cookieDomain: 'example.com',
+				...(cookiePath && { cookiePath }),
+				csrfProtection: { nonceSigningSecret: 'foo-bar' },
+			});
+			jest
+				.spyOn(csrfAuthenticator._jwtVerifier, 'verify')
+				.mockRejectedValueOnce(new Error());
+			const request = getCloudfrontRequest();
+			request.Records[0].cf.request.uri = '/docs/guide/page';
 
-		const response = (await authenticator.handle(
-			request,
-		)) as CloudFrontResultResponse;
+			const response = (await csrfAuthenticator.handle(
+				request,
+			)) as CloudFrontResultResponse;
 
-		const cookies = response.headers?.['set-cookie'].map((h) => h.value) ?? [];
-		expect(cookies).toStrictEqual(
-			Array<unknown>(3).fill(expect.stringContaining('; Path=/;')),
-		);
-	});
+			const cookies =
+				response.headers?.['set-cookie'].map((h) => h.value) ?? [];
+			expect(cookies).toStrictEqual(
+				[
+					PKCE_COOKIE_NAME_SUFFIX,
+					NONCE_COOKIE_NAME_SUFFIX,
+					NONCE_HMAC_COOKIE_NAME_SUFFIX,
+				].map((suffix): unknown =>
+					expect.stringMatching(
+						new RegExp(
+							`^__Host-CognitoIdentityServiceProvider\\.123456789qwertyuiop987abcd\\.${suffix}=[^;]+; Path=/; Expires=[^;]+; Secure$`,
+						),
+					),
+				),
+			);
+		},
+	);
 
 	test('should redirect to auth domain if unauthenticated and no code', async () => {
 		spyJwtVerify.mockRejectedValueOnce(new Error());
@@ -2212,7 +2353,7 @@ describe('handleParseAuth', () => {
 			request.Records[0].cf.request.querystring = `code=code&state=${state}`;
 			request.Records[0].cf.request.headers.cookie.push({
 				key: 'cookie',
-				value: `${authenticator._cookieBase}.${PKCE_COOKIE_NAME_SUFFIX}=pkce-value`,
+				value: `${authenticator._getCSRFCookieName(PKCE_COOKIE_NAME_SUFFIX)}=pkce-value`,
 			});
 
 			const result = await authenticator.handleParseAuth(request);
@@ -2250,7 +2391,7 @@ describe('handleParseAuth', () => {
 			request.querystring = `code=54fe5f4e&state=${state}`;
 			request.headers.cookie = Object.entries(cookies).map(([name, value]) => ({
 				key: 'cookie',
-				value: `${authenticator._cookieBase}.${name}=${value}`,
+				value: `${authenticator._getCSRFCookieName(name as keyof CSRFTokens)}=${value}`,
 			}));
 			return event;
 		};

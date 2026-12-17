@@ -4,9 +4,11 @@
  * Same configuration as basic-auth, plus csrfProtection with a
  * nonceSigningSecret that the stack generates. Checks the nonce, nonceHmac and
  * pkce cookies across the login flow, that a callback whose state or cookies
- * don't match is rejected (including another browser's code: login CSRF), that
- * Cognito refuses a wrong code verifier for a code issued with a code
- * challenge, and that a deep link survives login.
+ * don't match is rejected (including a code from another browser, and CSRF
+ * cookies set under names that aren't, or only decode to, the __Host-
+ * names), that Cognito refuses a wrong code verifier
+ * for a code issued with a code challenge, and that a deep link survives
+ * login.
  *
  * Known bugs, marked test.fail() below:
  *
@@ -43,7 +45,7 @@ async function getCsrfCookies(context: BrowserContext, url: string) {
 		CSRF_COOKIE_SUFFIXES.flatMap((suffix) => {
 			const cookie = cookies.find(
 				(c) =>
-					c.name.startsWith('CognitoIdentityServiceProvider.') &&
+					c.name.startsWith('__Host-CognitoIdentityServiceProvider.') &&
 					c.name.endsWith(`.${suffix}`),
 			);
 			return cookie ? [[suffix, cookie]] : [];
@@ -89,7 +91,11 @@ test.describe('CSRF Protection', () => {
 		expect(names).toEqual(
 			expect.arrayContaining(
 				CSRF_COOKIE_SUFFIXES.map((suffix) =>
-					expect.stringMatching(new RegExp(`\\.${suffix}$`)),
+					expect.stringMatching(
+						new RegExp(
+							`^__Host-CognitoIdentityServiceProvider\\..+\\.${suffix}$`,
+						),
+					),
 				),
 			),
 		);
@@ -107,7 +113,12 @@ test.describe('CSRF Protection', () => {
 		for (const suffix of CSRF_COOKIE_SUFFIXES) {
 			const cookie = cookies[suffix];
 			expect(cookie?.value, `${suffix} cookie`).toBeTruthy();
+			// The __Host- prefix requires Secure, Path=/ and no Domain (host-only).
 			expect(cookie?.secure).toBe(true);
+			expect(cookie?.path).toBe('/');
+			expect(cookie?.domain).toBe(
+				new URL(infrastructure.distributionUrl).hostname,
+			);
 			// The handler sets them for 10 minutes. Allow a minute of clock skew
 			// between this machine and the Lambda@Edge function.
 			const now = Date.now() / 1000;
@@ -363,6 +374,69 @@ test.describe('CSRF Protection', () => {
 				response,
 			);
 		});
+
+		// Only the exact __Host- names count
+		for (const [naming, rename] of [
+			[
+				'without the __Host- prefix',
+				(name: string) => name.replace(/^__Host-/, ''),
+			],
+			[
+				'under a name that only decodes to the __Host- name',
+				(name: string) => name.replace(/^_/, '%5F'),
+			],
+		] as const) {
+			test(`when the CSRF cookies of another login are set ${naming}`, async ({
+				page,
+				browser,
+				infrastructure,
+				testUser,
+			}) => {
+				// Another login, in another browser, without the code challenge
+				const other = await browser.newContext();
+				let callback: URL;
+				let otherCookies: Awaited<ReturnType<typeof getCsrfCookies>>;
+				try {
+					callback = await loginWithoutCodeChallenge(
+						await other.newPage(),
+						infrastructure,
+						testUser,
+					);
+					otherCookies = await getCsrfCookies(
+						other,
+						infrastructure.distributionUrl,
+					);
+				} finally {
+					await other.close();
+				}
+
+				// Set its CSRF cookies in this browser, which has none of its own
+				const copied = CSRF_COOKIE_SUFFIXES.flatMap((suffix) => {
+					const cookie = otherCookies[suffix];
+					return cookie ? [{ ...cookie, name: rename(cookie.name) }] : [];
+				});
+				expect(copied).toHaveLength(CSRF_COOKIE_SUFFIXES.length);
+				await page.context().addCookies(copied);
+				const kept = await getLiveCookies(
+					page.context(),
+					infrastructure.distributionUrl,
+				);
+				expect(kept.map((c) => c.name).sort(), 'copied cookies').toEqual(
+					copied.map((c) => c.name).sort(),
+				);
+
+				const response = await getWithoutRedirect(
+					page.context(),
+					infrastructure,
+					pathOf(callback),
+				);
+				await expectRejected(
+					page.context(),
+					infrastructure.distributionUrl,
+					response,
+				);
+			});
+		}
 
 		for (const suffix of CSRF_COOKIE_SUFFIXES) {
 			test(`when the ${suffix} cookie is missing`, async ({

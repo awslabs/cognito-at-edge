@@ -1,6 +1,7 @@
 import {
 	CookieAttributes,
 	parseCookies,
+	parseRawCookies,
 	serializeCookie,
 	SAME_SITE_VALUES,
 	getCookieDomain,
@@ -50,6 +51,48 @@ describe('parse tests', () => {
 
 	test('should return empty array when input parameter is empty string', () => {
 		expect(parseCookies('')).toStrictEqual([]);
+	});
+});
+
+describe('parseRawCookies', () => {
+	test('should keep the names and values as sent', () => {
+		expect(parseRawCookies('%5F_Host-name=%20value')).toStrictEqual([
+			{ name: '%5F_Host-name', value: '%20value' },
+		]);
+	});
+
+	test('should trim only the spaces and tabs around names and values', () => {
+		expect(
+			parseRawCookies(' \tname1=value1 \t;\u00A0name2=value2\uFEFF;name3= \t'),
+		).toStrictEqual([
+			{ name: 'name1', value: 'value1' },
+			{ name: '\u00A0name2', value: 'value2\uFEFF' },
+			{ name: 'name3', value: '' },
+		]);
+	});
+
+	test('should parse a long run of spaces inside a value in linear time', () => {
+		const value = `a${' '.repeat(100_000)}b`;
+
+		const start = performance.now();
+		const cookies = parseRawCookies(`name=${value}`);
+
+		// A trim that backtracks takes seconds here, a linear one about 1 ms.
+		expect(performance.now() - start).toBeLessThan(1000);
+		expect(cookies).toStrictEqual([{ name: 'name', value }]);
+	});
+
+	test('should skip cookies without separator', () => {
+		expect(
+			parseRawCookies('1.name=value; somestring; 2.name=value'),
+		).toStrictEqual([
+			{ name: '1.name', value: 'value' },
+			{ name: '2.name', value: 'value' },
+		]);
+	});
+
+	test('should return empty array when input parameter is empty string', () => {
+		expect(parseRawCookies('')).toStrictEqual([]);
 	});
 });
 

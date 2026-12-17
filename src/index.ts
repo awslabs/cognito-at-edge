@@ -12,6 +12,7 @@ import {
 	CookieSettingsOverrides,
 	CookieType,
 	parseCookies,
+	parseRawCookies,
 	serializeCookie,
 	SAME_SITE_VALUES,
 	SameSite,
@@ -33,6 +34,9 @@ const BAD_REQUEST_RESPONSE: CloudFrontResultResponse = {
 	status: '400',
 	body: 'Bad Request',
 };
+
+// Required by the __Host- prefix of the CSRF cookies (see _getCSRFCookieName).
+const CSRF_COOKIE_PATH = '/';
 
 export interface AuthenticatorParams {
 	region: string;
@@ -316,7 +320,7 @@ export class Authenticator {
 
 		const requestParams = parse(request.querystring);
 		const requestCookies = request.headers.cookie.flatMap((h) =>
-			parseCookies(h.value),
+			parseRawCookies(h.value),
 		);
 		this._logger.debug({
 			msg: 'Validating CSRF Cookies',
@@ -375,12 +379,36 @@ export class Authenticator {
 	}
 
 	/**
-	 * Path of the CSRF cookies. Without a Path attribute, browsers would scope
-	 * them to the directory of the page that started the login, and not send
-	 * them to the callback.
+	 * Name of a CSRF cookie. Browsers that enforce cookie prefixes accept a
+	 * `__Host-` cookie only from a secure origin, with Secure, Path=/ and no
+	 * Domain, so a sibling subdomain or a network attacker can't plant one
+	 * (cookie tossing), as long as the name is matched as the browser sent it
+	 * (see _getCSRFTokensFromCookie). That's why these cookies always use
+	 * Path=/ (CSRF_COOKIE_PATH), whatever cookiePath is.
 	 */
-	_getCSRFCookiePath(): string {
-		return this._cookiePath || '/';
+	_getCSRFCookieName(suffix: keyof CSRFTokens): string {
+		return `__Host-${this._cookieBase}.${suffix}`;
+	}
+
+	/**
+	 * Set-Cookie headers that delete the CSRF cookies, with the same name, path
+	 * and (no) domain as when they are set.
+	 */
+	_getExpiredCSRFCookies(): string[] {
+		const cookieAttributes: CookieAttributes = {
+			expires: new Date(),
+			secure: true,
+			httpOnly: this._httpOnly,
+			sameSite: this._sameSite,
+			path: CSRF_COOKIE_PATH,
+		};
+		return [
+			PKCE_COOKIE_NAME_SUFFIX,
+			NONCE_COOKIE_NAME_SUFFIX,
+			NONCE_HMAC_COOKIE_NAME_SUFFIX,
+		].map((suffix) =>
+			serializeCookie(this._getCSRFCookieName(suffix), '', cookieAttributes),
+		);
 	}
 
 	_getOverridenCookieAttributes(
@@ -476,33 +504,8 @@ export class Authenticator {
 			),
 		];
 
-		// Clear CSRF Token Cookies
 		if (this._csrfProtection) {
-			// Domain attribute is always not set here as CSRF cookies are used
-			// exclusively by the CF distribution
-			const csrfCookieAttributes = {
-				...cookieAttributes,
-				domain: undefined,
-				path: this._getCSRFCookiePath(),
-				expires: new Date(),
-			};
-			cookies.push(
-				serializeCookie(
-					`${this._cookieBase}.${PKCE_COOKIE_NAME_SUFFIX}`,
-					'',
-					csrfCookieAttributes,
-				),
-				serializeCookie(
-					`${this._cookieBase}.${NONCE_COOKIE_NAME_SUFFIX}`,
-					'',
-					csrfCookieAttributes,
-				),
-				serializeCookie(
-					`${this._cookieBase}.${NONCE_HMAC_COOKIE_NAME_SUFFIX}`,
-					'',
-					csrfCookieAttributes,
-				),
-			);
+			cookies.push(...this._getExpiredCSRFCookies());
 		}
 
 		const response: CloudFrontResultResponse = {
@@ -609,21 +612,29 @@ export class Authenticator {
 			cookieHeaders,
 		});
 
-		const cookies = cookieHeaders.flatMap((h) => parseCookies(h.value));
-		const csrfTokens = cookies.reduce<CSRFTokens>((tokens, { name, value }) => {
-			if (name.startsWith(this._cookieBase)) {
-				[
-					NONCE_COOKIE_NAME_SUFFIX,
-					NONCE_HMAC_COOKIE_NAME_SUFFIX,
-					PKCE_COOKIE_NAME_SUFFIX,
-				].forEach((key) => {
-					if (name.endsWith(`.${key}`)) {
-						tokens[key] = value;
-					}
-				});
+		// Browsers check the __Host- prefix on the name as it was set, so compare
+		// that name: one that only decodes or trims to a CSRF cookie name (such
+		// as %5F_Host-…) belongs to a cookie that a sibling subdomain or a network
+		// attacker can plant.
+		const cookies = cookieHeaders.flatMap((h) => parseRawCookies(h.value));
+		const csrfTokens: CSRFTokens = {};
+		for (const suffix of [
+			NONCE_COOKIE_NAME_SUFFIX,
+			NONCE_HMAC_COOKIE_NAME_SUFFIX,
+			PKCE_COOKIE_NAME_SUFFIX,
+		]) {
+			const name = this._getCSRFCookieName(suffix);
+			const values = cookies.filter((c) => c.name === name);
+			// Browsers that enforce the __Host- prefix keep one cookie per name for
+			// this host. A second one was planted in a browser that doesn't enforce
+			// it, or the request didn't come from a browser.
+			if (values.length > 1) {
+				throw new Error(`The request has more than one ${suffix} cookie`);
 			}
-			return tokens;
-		}, {});
+			if (values.length === 1) {
+				csrfTokens[suffix] = values[0].value;
+			}
+		}
 
 		this._logger.debug({
 			msg: 'Found CSRF tokens in cookie',
@@ -809,6 +820,9 @@ export class Authenticator {
 				}
 			}
 		}
+		if (this._csrfProtection) {
+			responseCookies.push(...this._getExpiredCSRFCookies());
+		}
 
 		const response: CloudFrontResultResponse = {
 			status: '302',
@@ -908,21 +922,21 @@ export class Authenticator {
 				secure: true,
 				httpOnly: this._httpOnly,
 				sameSite: this._sameSite,
-				path: this._getCSRFCookiePath(),
+				path: CSRF_COOKIE_PATH,
 			};
 			cookies = [
 				serializeCookie(
-					`${this._cookieBase}.${PKCE_COOKIE_NAME_SUFFIX}`,
+					this._getCSRFCookieName(PKCE_COOKIE_NAME_SUFFIX),
 					csrfTokens.pkce || '',
 					cookieAttributes,
 				),
 				serializeCookie(
-					`${this._cookieBase}.${NONCE_COOKIE_NAME_SUFFIX}`,
+					this._getCSRFCookieName(NONCE_COOKIE_NAME_SUFFIX),
 					csrfTokens.nonce || '',
 					cookieAttributes,
 				),
 				serializeCookie(
-					`${this._cookieBase}.${NONCE_HMAC_COOKIE_NAME_SUFFIX}`,
+					this._getCSRFCookieName(NONCE_HMAC_COOKIE_NAME_SUFFIX),
 					csrfTokens.nonceHmac || '',
 					cookieAttributes,
 				),
