@@ -782,6 +782,33 @@ export class Authenticator {
 	}
 
 	/**
+	 * Turn a redirect URI into a path on the given domain, for
+	 * _getRedirectResponse, which expects a path and prefixes the domain.
+	 * Accepts an absolute URL on the domain (such as the default
+	 * `https://<domain>`) or a path. Anything that points elsewhere is replaced
+	 * by `/`, so the redirect stays on the domain.
+	 * @param  {string} redirectURI Absolute URL or path to send the user to.
+	 * @param  {string} domain      Website domain.
+	 * @return {string} Path, query string and fragment, starting with `/`.
+	 */
+	_getRedirectPathFromUri(redirectURI: string, domain: string): string {
+		try {
+			const base = new URL(`https://${domain}`);
+			const url = new URL(redirectURI, base);
+			if (url.origin === base.origin) {
+				return `${url.pathname}${url.search}${url.hash}`;
+			}
+		} catch {
+			// Fall through to the default below.
+		}
+		this._logger.debug({
+			msg: 'Redirect URI is not on the website domain, redirecting to /',
+			redirectURI,
+		});
+		return '/';
+	}
+
+	/**
 	 * Get redirect to cognito userpool response
 	 * @param  {CloudFrontRequest}  request The original request
 	 * @param  {string}  redirectURI Redirection URI.
@@ -1117,7 +1144,11 @@ export class Authenticator {
 			);
 
 			this._logger.debug({ msg: 'Refreshed tokens...', tokens, user });
-			return await this._getRedirectResponse(tokens, cfDomain, redirectURI);
+			return await this._getRedirectResponse(
+				tokens,
+				cfDomain,
+				this._getRedirectPathFromUri(redirectURI, cfDomain),
+			);
 		} catch (err) {
 			this._logger.debug("User isn't authenticated: %s", err);
 			return this._getRedirectToCognitoUserPoolResponse(
