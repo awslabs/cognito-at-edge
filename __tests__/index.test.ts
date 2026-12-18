@@ -830,6 +830,14 @@ describe('private functions', () => {
 			};
 		});
 
+		test('should throw error when the request has no cookie header', () => {
+			const request = buildRequest({ nonce: 'nonce-value' }, {});
+			delete request.headers.cookie;
+			expect(() => {
+				authenticator._validateCSRFCookies(request);
+			}).toThrow("Cookies weren't present in the request");
+		});
+
 		test('should throw error when nonce cookie is not present', () => {
 			const request = buildRequest({ nonce: 'nonce-value' }, {});
 			expect(() => {
@@ -1108,6 +1116,21 @@ describe('private functions', () => {
 			);
 			expect(response.headers?.['set-cookie'].length).toBe(
 				numCookiesToBeCleared,
+			);
+		});
+
+		test('should redirect when the request has no cookie header', async () => {
+			jest
+				.spyOn(authenticator._jwtVerifier, 'verify')
+				.mockRejectedValueOnce(new Error());
+			const request = getCloudfrontRequest();
+			Reflect.deleteProperty(request.Records[0].cf.request.headers, 'cookie');
+			const response = await authenticator._clearCookies(request);
+			expect(response).toStrictEqual(
+				expect.objectContaining({ status: '302' }),
+			);
+			expect(response.headers?.['location']?.[0]?.value).toStrictEqual(
+				'https://d111111abcdef8.cloudfront.net',
 			);
 		});
 

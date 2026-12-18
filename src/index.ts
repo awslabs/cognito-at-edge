@@ -1,5 +1,6 @@
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
 import type {
+	CloudFrontHeaders,
 	CloudFrontRequest,
 	CloudFrontRequestEvent,
 	CloudFrontResultResponse,
@@ -43,6 +44,13 @@ const BAD_REQUEST_RESPONSE: CloudFrontResultResponse = {
 
 // Required by the __Host- prefix of the CSRF cookies (see _getCSRFCookieName).
 const CSRF_COOKIE_PATH = '/';
+
+/**
+ * The Cookie headers of a request. CloudFront leaves the header out when the
+ * request has no cookies, which its type doesn't show.
+ */
+const getCookieHeaders = (request: CloudFrontRequest) =>
+	(request.headers.cookie as CloudFrontHeaders[string] | undefined) ?? [];
 
 export interface AuthenticatorParams {
 	region: string;
@@ -335,7 +343,7 @@ export class Authenticator {
 		}
 
 		const requestParams = parse(request.querystring);
-		const requestCookies = request.headers.cookie.flatMap((h) =>
+		const requestCookies = getCookieHeaders(request).flatMap((h) =>
 			parseRawCookies(h.value),
 		);
 		this._logger.debug({
@@ -820,7 +828,7 @@ export class Authenticator {
 			this._logger.info({
 				msg: 'Unable to verify token. Inferring data from request cookies and clearing them...',
 			});
-			const requestCookies = request.headers.cookie.flatMap((h) =>
+			const requestCookies = getCookieHeaders(request).flatMap((h) =>
 				parseCookies(h.value),
 			);
 			for (const { name } of requestCookies) {
