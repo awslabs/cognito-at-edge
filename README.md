@@ -76,7 +76,7 @@ For an explanation of the interactions between CloudFront, Cognito and Lambda@Ed
     - `logoutRedirectUri` _string_ The URI to which the user is redirected to after logging them out
   - `csrfProtection` _object_ (Optional) Enables CSRF protection: a signed nonce in the `state` param, which must match the nonce cookies and be at most 24 hours old, and PKCE (`S256`) for the authorization code exchange. Its cookies (nonce, nonce signature and PKCE code verifier) are `__Host-` cookies (`Secure`, `Path=/`, no `Domain`), whatever `cookiePath` is.
     - `nonceSigningSecret` _string_ Secret used for signing nonce cookies
-  - `logLevel` _string_ (Optional) Logging level. Default: `'silent'`. One of `'fatal'`, `'error'`, `'warn'`, `'info'`, `'debug'`, `'trace'` or `'silent'`.
+  - `logLevel` _string_ (Optional) Logging level. Default: `'silent'`. One of `'fatal'`, `'error'`, `'warn'`, `'info'`, `'debug'`, `'trace'` or `'silent'`. Logs never include the client secret, the nonce signing secret, tokens, authorization codes or PKCE code verifiers, at any level. `'debug'` and `'trace'` logs include request details, such as the client IP address, so use them only to troubleshoot.
 
 _This is the class constructor._
 

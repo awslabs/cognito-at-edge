@@ -29,6 +29,12 @@ import {
 	signaturesMatch,
 	urlSafe,
 } from './util/csrf';
+import {
+	LOG_REDACTION,
+	serializeErrors,
+	tokenNames,
+	withoutRequest,
+} from './util/log';
 
 const BAD_REQUEST_RESPONSE: CloudFrontResultResponse = {
 	status: '400',
@@ -113,6 +119,10 @@ export class Authenticator {
 		this._logger = pino({
 			level: params.logLevel || 'silent', // Default to silent
 			base: null, //Remove pid, hostname and name logging as not usefull for Lambda
+			redact: LOG_REDACTION,
+			formatters: { log: serializeErrors },
+			// Errors are already serialized by serializeErrors
+			serializers: { err: (err: unknown) => err },
 		});
 		this._jwtVerifier = CognitoJwtVerifier.create({
 			userPoolId: params.userPoolId,
@@ -190,12 +200,6 @@ export class Authenticator {
 		codeVerifier?: string,
 	): Promise<Tokens> {
 		const authorization = this._getAuthorization();
-		const params = {
-			client_id: this._userPoolAppId,
-			code: code,
-			grant_type: 'authorization_code',
-			redirect_uri: redirectURI,
-		};
 		const request = {
 			url: `https://${this._userPoolDomain}/oauth2/token`,
 			method: 'POST',
@@ -204,22 +208,19 @@ export class Authenticator {
 				...(authorization && { Authorization: `Basic ${authorization}` }),
 			},
 			data: stringify({
-				...params,
+				client_id: this._userPoolAppId,
+				code,
+				grant_type: 'authorization_code',
+				redirect_uri: redirectURI,
 				...(codeVerifier && { code_verifier: codeVerifier }),
 			}),
 		} as const;
-		// Keep the PKCE code verifier out of the token request logs
-		const loggedRequest = {
-			...request,
-			data: stringify({
-				...params,
-				...(codeVerifier && { code_verifier: '[redacted]' }),
-			}),
-		};
 		this._logger.debug({
 			msg: 'Fetching tokens from grant code...',
-			request: loggedRequest,
-			code,
+			// Not the request: its Authorization header holds the client secret,
+			// and its body the code and code verifier
+			url: request.url,
+			redirectUri: redirectURI,
 		});
 		return axios
 			.request<{
@@ -228,18 +229,25 @@ export class Authenticator {
 				refresh_token: string;
 			}>(request)
 			.then((resp) => {
-				this._logger.debug({ msg: 'Fetched tokens', tokens: resp.data });
-				return {
+				const tokens = {
 					idToken: resp.data.id_token,
 					accessToken: resp.data.access_token,
 					refreshToken: resp.data.refresh_token,
 				};
+				// The names of the fields only, such as expires_in: not the tokens
+				this._logger.debug({
+					msg: 'Fetched tokens',
+					fields: Object.keys(resp.data),
+				});
+				return tokens;
 			})
-			.catch((err: unknown) => {
+			.catch((reason: unknown) => {
+				const err = withoutRequest(reason);
 				this._logger.error({
 					msg: 'Unable to fetch tokens from grant code',
-					request: loggedRequest,
-					code,
+					url: request.url,
+					redirectUri: redirectURI,
+					err,
 				});
 				throw err;
 			});
@@ -272,8 +280,9 @@ export class Authenticator {
 		} as const;
 		this._logger.debug({
 			msg: 'Fetching tokens from refreshToken...',
-			request,
-			refreshToken,
+			// Not the request: it holds the client secret and the refresh token
+			url: request.url,
+			redirectUri: redirectURI,
 		});
 		return axios
 			.request<{
@@ -281,17 +290,24 @@ export class Authenticator {
 				access_token: string;
 			}>(request)
 			.then((resp) => {
-				this._logger.debug({ msg: 'Fetched tokens', tokens: resp.data });
-				return {
+				const tokens = {
 					idToken: resp.data.id_token,
 					accessToken: resp.data.access_token,
 				};
+				// The names of the fields only, such as expires_in: not the tokens
+				this._logger.debug({
+					msg: 'Fetched tokens',
+					fields: Object.keys(resp.data),
+				});
+				return tokens;
 			})
-			.catch((err: unknown) => {
+			.catch((reason: unknown) => {
+				const err = withoutRequest(reason);
 				this._logger.error({
 					msg: 'Unable to fetch tokens from refreshToken',
-					request,
-					refreshToken,
+					url: request.url,
+					redirectUri: redirectURI,
+					err,
 				});
 				throw err;
 			});
@@ -324,11 +340,7 @@ export class Authenticator {
 		);
 		this._logger.debug({
 			msg: 'Validating CSRF Cookies',
-			requestCookies: requestCookies.map((c) =>
-				c.name.endsWith(`.${PKCE_COOKIE_NAME_SUFFIX}`)
-					? { ...c, value: '[redacted]' }
-					: c,
-			),
+			cookieNames: requestCookies.map(({ name }) => name),
 		});
 
 		const parsedState = JSON.parse(
@@ -553,12 +565,11 @@ export class Authenticator {
 			throw new Error("Cookies weren't present in the request");
 		}
 
+		const cookies = cookieHeaders.flatMap((h) => parseCookies(h.value));
 		this._logger.debug({
 			msg: 'Extracting authentication token from request cookie',
-			cookieHeaders,
+			cookieNames: cookies.map(({ name }) => name),
 		});
-
-		const cookies = cookieHeaders.flatMap((h) => parseCookies(h.value));
 
 		const tokenCookieNamePrefix = `${this._cookieBase}.`;
 		const idTokenCookieNamePostfix = '.idToken';
@@ -589,7 +600,10 @@ export class Authenticator {
 			);
 		}
 
-		this._logger.debug({ msg: 'Found tokens in cookie', tokens });
+		this._logger.debug({
+			msg: 'Found tokens in cookie',
+			tokenNames: tokenNames(tokens),
+		});
 		return tokens;
 	}
 
@@ -607,16 +621,15 @@ export class Authenticator {
 			throw new Error("Cookies weren't present in the request");
 		}
 
-		this._logger.debug({
-			msg: 'Extracting CSRF tokens from request cookie',
-			cookieHeaders,
-		});
-
 		// Browsers check the __Host- prefix on the name as it was set, so compare
 		// that name: one that only decodes or trims to a CSRF cookie name (such
 		// as %5F_Host-…) belongs to a cookie that a sibling subdomain or a network
 		// attacker can plant.
 		const cookies = cookieHeaders.flatMap((h) => parseRawCookies(h.value));
+		this._logger.debug({
+			msg: 'Extracting CSRF tokens from request cookie',
+			cookieNames: cookies.map(({ name }) => name),
+		});
 		const csrfTokens: CSRFTokens = {};
 		for (const suffix of [
 			NONCE_COOKIE_NAME_SUFFIX,
@@ -638,10 +651,7 @@ export class Authenticator {
 
 		this._logger.debug({
 			msg: 'Found CSRF tokens in cookie',
-			csrfTokens: {
-				...csrfTokens,
-				...(csrfTokens.pkce && { pkce: '[redacted]' }),
-			},
+			tokenNames: tokenNames(csrfTokens),
 		});
 		return csrfTokens;
 	}
@@ -724,22 +734,20 @@ export class Authenticator {
 		} as const;
 		this._logger.debug({
 			msg: 'Revoking refreshToken...',
-			request: revokeRequest,
-			refreshToken: tokens.refreshToken,
+			// Not the request: it holds the client secret and the refresh token
+			url: revokeRequest.url,
 		});
 		return axios
 			.request(revokeRequest)
 			.then(() => {
-				this._logger.debug({
-					msg: 'Revoked refreshToken',
-					refreshToken: tokens.refreshToken,
-				});
+				this._logger.debug('Revoked refreshToken');
 			})
-			.catch((err: unknown) => {
+			.catch((reason: unknown) => {
+				const err = withoutRequest(reason);
 				this._logger.error({
 					msg: 'Unable to revoke refreshToken',
-					request: revokeRequest,
-					err: JSON.stringify(err),
+					url: revokeRequest.url,
+					err,
 				});
 				throw err;
 			});
@@ -749,7 +757,10 @@ export class Authenticator {
 		event: CloudFrontRequestEvent,
 		tokens: Tokens = {},
 	): Promise<CloudFrontResultResponse> {
-		this._logger.info({ msg: 'Clearing cookies...', event, tokens });
+		this._logger.info({
+			msg: 'Clearing cookies...',
+			path: event.Records[0].cf.request.uri,
+		});
 		const { request } = event.Records[0].cf;
 		const cfDomain = request.headers.host[0].value;
 		const requestParams = parse(request.querystring);
@@ -778,7 +789,6 @@ export class Authenticator {
 			const username = decoded['cognito:username'];
 			this._logger.info({
 				msg: 'Token verified. Clearing cookies...',
-				idToken: tokens.idToken,
 				username,
 			});
 
@@ -809,7 +819,6 @@ export class Authenticator {
 		} catch (_err) {
 			this._logger.info({
 				msg: 'Unable to verify token. Inferring data from request cookies and clearing them...',
-				idToken: tokens.idToken,
 			});
 			const requestCookies = request.headers.cookie.flatMap((h) =>
 				parseCookies(h.value),
@@ -1004,31 +1013,35 @@ export class Authenticator {
 				this._logoutConfiguration &&
 				request.uri.startsWith(this._logoutConfiguration.logoutUri)
 			) {
-				this._logger.info({ msg: 'Revoking tokens', tokens });
+				this._logger.info({
+					msg: 'Revoking tokens',
+					tokenNames: tokenNames(tokens),
+				});
 				await this._revokeTokens(tokens);
 
-				this._logger.info({ msg: 'Revoked tokens. Clearing cookies', tokens });
+				this._logger.info({ msg: 'Revoked tokens. Clearing cookies' });
 				return await this._clearCookies(event, tokens);
 			}
 			try {
-				this._logger.debug({ msg: 'Verifying token...', tokens });
+				this._logger.debug('Verifying id token...');
 				const user = await this._jwtVerifier.verify(tokens.idToken as string);
+				// Not the whole payload: its claims can include personal data, such
+				// as the email address and phone number.
 				this._logger.info({
 					msg: 'Forwarding request',
 					path: request.uri,
-					user,
+					username: user['cognito:username'],
+					sub: user.sub,
 				});
 				return request;
 			} catch (err) {
 				this._logger.info({
 					msg: 'Token verification failed',
-					tokens,
-					refreshToken: tokens.refreshToken,
+					tokenNames: tokenNames(tokens),
 				});
 				if (tokens.refreshToken) {
 					this._logger.debug({
 						msg: 'Verifying idToken failed, verifying refresh token instead...',
-						tokens,
 						err,
 					});
 					return await this._fetchTokensFromRefreshToken(
@@ -1088,14 +1101,7 @@ export class Authenticator {
 					// response stays generic, error details are for the logs only.
 					this._logger.debug({
 						msg: 'Unable to exchange code for tokens',
-						err:
-							exchangeErr instanceof Error
-								? exchangeErr.message
-								: String(exchangeErr),
-						// Cognito's error, e.g. invalid_grant or invalid_request
-						...(axios.isAxiosError(exchangeErr) && {
-							response: exchangeErr.response?.data as unknown,
-						}),
+						err: exchangeErr,
 					});
 					return { ...BAD_REQUEST_RESPONSE };
 				}
@@ -1127,13 +1133,14 @@ export class Authenticator {
 		try {
 			const tokens = this._getTokensFromCookie(request.headers.cookie);
 
-			this._logger.debug({ msg: 'Verifying token...', tokens });
+			this._logger.debug('Verifying id token...');
 			const user = await this._jwtVerifier.verify(tokens.idToken as string);
 
 			this._logger.info({
 				msg: 'Redirecting user to',
 				path: redirectURI,
-				user,
+				username: user['cognito:username'],
+				sub: user.sub,
 			});
 			return {
 				status: '302',
@@ -1209,14 +1216,7 @@ export class Authenticator {
 			}
 		} catch (err) {
 			// The response stays generic: error details are for the logs only.
-			this._logger.debug({
-				msg: 'Unable to exchange code for tokens',
-				err: err instanceof Error ? err.message : String(err),
-				// Cognito's error, e.g. invalid_grant or invalid_request
-				...(axios.isAxiosError(err) && {
-					response: err.response?.data as unknown,
-				}),
-			});
+			this._logger.debug({ msg: 'Unable to exchange code for tokens', err });
 			return { ...BAD_REQUEST_RESPONSE };
 		}
 	}
@@ -1244,16 +1244,24 @@ export class Authenticator {
 		try {
 			let tokens = this._getTokensFromCookie(request.headers.cookie);
 
-			this._logger.debug({ msg: 'Verifying token...', tokens });
+			this._logger.debug('Verifying id token...');
 			const user = await this._jwtVerifier.verify(tokens.idToken as string);
 
-			this._logger.debug({ msg: 'Refreshing tokens...', tokens, user });
+			this._logger.debug({
+				msg: 'Refreshing tokens...',
+				username: user['cognito:username'],
+				sub: user.sub,
+			});
 			tokens = await this._fetchTokensFromRefreshToken(
 				redirectURI,
 				tokens.refreshToken as string,
 			);
 
-			this._logger.debug({ msg: 'Refreshed tokens...', tokens, user });
+			this._logger.debug({
+				msg: 'Refreshed tokens...',
+				username: user['cognito:username'],
+				sub: user.sub,
+			});
 			return await this._getRedirectResponse(tokens, cfDomain, redirectURI);
 		} catch (err) {
 			this._logger.debug("User isn't authenticated: %s", err);
@@ -1290,10 +1298,13 @@ export class Authenticator {
 		try {
 			const tokens = this._getTokensFromCookie(request.headers.cookie);
 
-			this._logger.info({ msg: 'Revoking tokens', tokens });
+			this._logger.info({
+				msg: 'Revoking tokens',
+				tokenNames: tokenNames(tokens),
+			});
 			await this._revokeTokens(tokens);
 
-			this._logger.info({ msg: 'Revoked tokens. Clearing cookies...', tokens });
+			this._logger.info({ msg: 'Revoked tokens. Clearing cookies...' });
 			return await this._clearCookies(event, tokens);
 		} catch (_err) {
 			this._logger.info({

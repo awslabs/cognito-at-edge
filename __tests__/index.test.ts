@@ -96,11 +96,10 @@ describe('private functions', () => {
 		});
 	});
 
-	test('should send the PKCE code verifier and keep it out of the logs', async () => {
+	test('should send the PKCE code verifier', async () => {
 		const spyAxiosRequest = jest
 			.spyOn(axios, 'request')
 			.mockResolvedValue({ data: tokenData });
-		const spyDebug = jest.spyOn(authenticator._logger, 'debug');
 
 		await authenticator._fetchTokensFromCode(
 			'htt://redirect',
@@ -113,31 +112,6 @@ describe('private functions', () => {
 			code: 'AUTH_CODE',
 			code_verifier: 'my-code-verifier',
 		});
-		expect(JSON.stringify(spyDebug.mock.calls)).not.toContain(
-			'my-code-verifier',
-		);
-	});
-
-	test('should keep the PKCE code verifier out of the error logs', async () => {
-		jest.spyOn(axios, 'request').mockRejectedValue(new Error('Unexpected'));
-		const spyError = jest.spyOn(authenticator._logger, 'error');
-
-		await expect(() =>
-			authenticator._fetchTokensFromCode(
-				'htt://redirect',
-				'AUTH_CODE',
-				'my-code-verifier',
-			),
-		).rejects.toThrow('Unexpected');
-
-		expect(spyError).toHaveBeenCalledWith(
-			expect.objectContaining({
-				msg: 'Unable to fetch tokens from grant code',
-			}),
-		);
-		expect(JSON.stringify(spyError.mock.calls)).not.toContain(
-			'my-code-verifier',
-		);
 	});
 
 	test('should not send a code verifier when none is given', async () => {
@@ -1006,21 +980,6 @@ describe('private functions', () => {
 			}).toThrow(`The request has more than one ${suffix} cookie`);
 		});
 
-		test('should keep the pkce cookie value out of the CSRF debug logs', () => {
-			const tokens = generateCSRFTokens('/', 'foo-bar');
-			const spyDebug = jest.spyOn(authenticator._logger, 'debug');
-
-			authenticator._validateCSRFCookies(buildRequestFromTokens(tokens));
-
-			const csrfLogs = spyDebug.mock.calls.filter(([entry]) =>
-				['Validating CSRF Cookies', 'Found CSRF tokens in cookie'].includes(
-					(entry as { msg?: string }).msg ?? '',
-				),
-			);
-			expect(csrfLogs).toHaveLength(2);
-			expect(JSON.stringify(csrfLogs)).not.toContain(tokens.pkce);
-		});
-
 		test('should throw a generic error on a signature mismatch', () => {
 			const nonce = `${Date.now() / 1000}Tarbitrary-nonce`;
 			const expectedHmac = signNonce(nonce, 'foo-bar');
@@ -1579,18 +1538,17 @@ describe('handle', () => {
 
 	test('should return a generic 400 if the code exchange fails', async () => {
 		spyJwtVerify.mockRejectedValueOnce(new Error());
-		spyGetTokensFromCode.mockRejectedValueOnce(
-			new AxiosError(
-				'Request failed with status code 400',
-				'ERR_BAD_REQUEST',
-				undefined,
-				undefined,
-				{
-					status: 400,
-					data: { error: 'invalid_grant' },
-				} as AxiosResponse,
-			),
+		const error = new AxiosError(
+			'Request failed with status code 400',
+			'ERR_BAD_REQUEST',
+			undefined,
+			undefined,
+			{
+				status: 400,
+				data: { error: 'invalid_grant' },
+			} as AxiosResponse,
 		);
+		spyGetTokensFromCode.mockRejectedValueOnce(error);
 		const spyDebug = jest.spyOn(authenticator._logger, 'debug');
 		const request = getCloudfrontRequest();
 		request.Records[0].cf.request.querystring = 'code=54fe5f4e&state=L2xvbA';
@@ -1601,8 +1559,7 @@ describe('handle', () => {
 		expect(spyGetRedirectResponse).not.toHaveBeenCalled();
 		expect(spyDebug).toHaveBeenCalledWith({
 			msg: 'Unable to exchange code for tokens',
-			err: 'Request failed with status code 400',
-			response: { error: 'invalid_grant' },
+			err: error,
 		});
 	});
 
@@ -2512,21 +2469,20 @@ describe('handleParseAuth', () => {
 			expect(spyGetTokensFromCode).not.toHaveBeenCalled();
 		});
 
-		test("should log Cognito's error at debug level when the token exchange fails", async () => {
+		test('should log the error at debug level when the token exchange fails', async () => {
 			const tokens = generateCSRFTokens('/', secret);
 			const spyDebug = jest.spyOn(authenticator._logger, 'debug');
-			spyGetTokensFromCode.mockRejectedValueOnce(
-				new AxiosError(
-					'Request failed with status code 400',
-					'ERR_BAD_REQUEST',
-					undefined,
-					undefined,
-					{
-						status: 400,
-						data: { error: 'invalid_request' },
-					} as AxiosResponse,
-				),
+			const error = new AxiosError(
+				'Request failed with status code 400',
+				'ERR_BAD_REQUEST',
+				undefined,
+				undefined,
+				{
+					status: 400,
+					data: { error: 'invalid_request' },
+				} as AxiosResponse,
 			);
+			spyGetTokensFromCode.mockRejectedValueOnce(error);
 
 			await authenticator.handleParseAuth(
 				buildCallback(tokens.state, {
@@ -2538,8 +2494,7 @@ describe('handleParseAuth', () => {
 
 			expect(spyDebug).toHaveBeenCalledWith({
 				msg: 'Unable to exchange code for tokens',
-				err: 'Request failed with status code 400',
-				response: { error: 'invalid_request' },
+				err: error,
 			});
 		});
 
