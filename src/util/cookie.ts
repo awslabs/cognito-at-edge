@@ -93,6 +93,20 @@ export interface CookieSettingsOverrides {
  * @returns array of {@type Cookie} objects
  */
 export function parseCookies(cookiesString: string): Cookie[] {
+	return parseRawCookies(cookiesString).map(({ name, value }) => ({
+		name: decodeName(name.trim()),
+		value: decodeValue(value.trim()),
+	}));
+}
+
+/**
+ * Parse `Cookie` header string without decoding: names and values are as the
+ * browser sent them, without the spaces and tabs around them.
+ *
+ * @param cookiesString 'Cookie' header value
+ * @returns array of {@type Cookie} objects
+ */
+export function parseRawCookies(cookiesString: string): Cookie[] {
 	const cookieStrArray = cookiesString ? cookiesString.split(';') : [];
 
 	const cookies: Cookie[] = [];
@@ -104,14 +118,32 @@ export function parseCookies(cookiesString: string): Cookie[] {
 			continue;
 		}
 
-		const name = decodeName(cookieStr.substring(0, separatorIndex).trim());
-		const value = decodeValue(cookieStr.substring(separatorIndex + 1).trim());
+		const name = trimWhitespace(cookieStr.substring(0, separatorIndex));
+		const value = trimWhitespace(cookieStr.substring(separatorIndex + 1));
 
 		cookies.push({ name, value });
 	}
 
 	return cookies;
 }
+
+/**
+ * Removes the spaces and tabs around a cookie name or value, as browsers do
+ * (`String.prototype.trim` also removes other whitespace). A loop, because
+ * `/[ \t]+$/` takes quadratic time on a long run of spaces inside the string.
+ */
+const trimWhitespace = (str: string) => {
+	const isWhitespace = (char: string) => char === ' ' || char === '\t';
+	let start = 0;
+	let end = str.length;
+	while (start < end && isWhitespace(str[start])) {
+		start++;
+	}
+	while (end > start && isWhitespace(str[end - 1])) {
+		end--;
+	}
+	return str.slice(start, end);
+};
 
 /**
  * Serialize a cookie name-value pair into a `Set-Cookie` header string and URI encode characters that doesn't comply
