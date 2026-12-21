@@ -1,6 +1,6 @@
 {
 	"name": "cognito-at-edge",
-	"version": "1.5.5",
+	"version": "1.5.6",
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/awslabs/cognito-at-edge"
