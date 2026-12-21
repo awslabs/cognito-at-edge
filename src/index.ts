@@ -1,5 +1,6 @@
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
 import type {
+	CloudFrontHeaders,
 	CloudFrontRequest,
 	CloudFrontRequestEvent,
 	CloudFrontResultResponse,
@@ -12,6 +13,7 @@ import {
 	CookieSettingsOverrides,
 	CookieType,
 	parseCookies,
+	parseRawCookies,
 	serializeCookie,
 	SAME_SITE_VALUES,
 	SameSite,
@@ -23,9 +25,32 @@ import {
 	NONCE_HMAC_COOKIE_NAME_SUFFIX,
 	PKCE_COOKIE_NAME_SUFFIX,
 	generateCSRFTokens,
+	isNonceFresh,
 	signNonce,
+	signaturesMatch,
 	urlSafe,
 } from './util/csrf';
+import {
+	LOG_REDACTION,
+	serializeErrors,
+	tokenNames,
+	withoutRequest,
+} from './util/log';
+
+const BAD_REQUEST_RESPONSE: CloudFrontResultResponse = {
+	status: '400',
+	body: 'Bad Request',
+};
+
+// Required by the __Host- prefix of the CSRF cookies (see _getCSRFCookieName).
+const CSRF_COOKIE_PATH = '/';
+
+/**
+ * The Cookie headers of a request. CloudFront leaves the header out when the
+ * request has no cookies, which its type doesn't show.
+ */
+const getCookieHeaders = (request: CloudFrontRequest) =>
+	(request.headers.cookie as CloudFrontHeaders[string] | undefined) ?? [];
 
 export interface AuthenticatorParams {
 	region: string;
@@ -102,6 +127,10 @@ export class Authenticator {
 		this._logger = pino({
 			level: params.logLevel || 'silent', // Default to silent
 			base: null, //Remove pid, hostname and name logging as not usefull for Lambda
+			redact: LOG_REDACTION,
+			formatters: { log: serializeErrors },
+			// Errors are already serialized by serializeErrors
+			serializers: { err: (err: unknown) => err },
 		});
 		this._jwtVerifier = CognitoJwtVerifier.create({
 			userPoolId: params.userPoolId,
@@ -170,9 +199,14 @@ export class Authenticator {
 	 * Exchange authorization code for tokens.
 	 * @param  {String} redirectURI Redirection URI.
 	 * @param  {String} code        Authorization code.
+	 * @param  {String} codeVerifier Optional PKCE code verifier, sent when given.
 	 * @return {Promise} Authenticated user tokens.
 	 */
-	_fetchTokensFromCode(redirectURI: string, code: string): Promise<Tokens> {
+	_fetchTokensFromCode(
+		redirectURI: string,
+		code: string,
+		codeVerifier?: string,
+	): Promise<Tokens> {
 		const authorization = this._getAuthorization();
 		const request = {
 			url: `https://${this._userPoolDomain}/oauth2/token`,
@@ -183,15 +217,18 @@ export class Authenticator {
 			},
 			data: stringify({
 				client_id: this._userPoolAppId,
-				code: code,
+				code,
 				grant_type: 'authorization_code',
 				redirect_uri: redirectURI,
+				...(codeVerifier && { code_verifier: codeVerifier }),
 			}),
 		} as const;
 		this._logger.debug({
 			msg: 'Fetching tokens from grant code...',
-			request,
-			code,
+			// Not the request: its Authorization header holds the client secret,
+			// and its body the code and code verifier
+			url: request.url,
+			redirectUri: redirectURI,
 		});
 		return axios
 			.request<{
@@ -200,18 +237,25 @@ export class Authenticator {
 				refresh_token: string;
 			}>(request)
 			.then((resp) => {
-				this._logger.debug({ msg: 'Fetched tokens', tokens: resp.data });
-				return {
+				const tokens = {
 					idToken: resp.data.id_token,
 					accessToken: resp.data.access_token,
 					refreshToken: resp.data.refresh_token,
 				};
+				// The names of the fields only, such as expires_in: not the tokens
+				this._logger.debug({
+					msg: 'Fetched tokens',
+					fields: Object.keys(resp.data),
+				});
+				return tokens;
 			})
-			.catch((err: unknown) => {
+			.catch((reason: unknown) => {
+				const err = withoutRequest(reason);
 				this._logger.error({
 					msg: 'Unable to fetch tokens from grant code',
-					request,
-					code,
+					url: request.url,
+					redirectUri: redirectURI,
+					err,
 				});
 				throw err;
 			});
@@ -244,8 +288,9 @@ export class Authenticator {
 		} as const;
 		this._logger.debug({
 			msg: 'Fetching tokens from refreshToken...',
-			request,
-			refreshToken,
+			// Not the request: it holds the client secret and the refresh token
+			url: request.url,
+			redirectUri: redirectURI,
 		});
 		return axios
 			.request<{
@@ -253,17 +298,24 @@ export class Authenticator {
 				access_token: string;
 			}>(request)
 			.then((resp) => {
-				this._logger.debug({ msg: 'Fetched tokens', tokens: resp.data });
-				return {
+				const tokens = {
 					idToken: resp.data.id_token,
 					accessToken: resp.data.access_token,
 				};
+				// The names of the fields only, such as expires_in: not the tokens
+				this._logger.debug({
+					msg: 'Fetched tokens',
+					fields: Object.keys(resp.data),
+				});
+				return tokens;
 			})
-			.catch((err: unknown) => {
+			.catch((reason: unknown) => {
+				const err = withoutRequest(reason);
 				this._logger.error({
 					msg: 'Unable to fetch tokens from refreshToken',
-					request,
-					refreshToken,
+					url: request.url,
+					redirectUri: redirectURI,
+					err,
 				});
 				throw err;
 			});
@@ -278,6 +330,11 @@ export class Authenticator {
 		);
 	}
 
+	/**
+	 * Checks that the nonce in the state param matches the signed nonce cookie,
+	 * and that it is not expired.
+	 * Error messages must never contain secret-derived values.
+	 */
 	_validateCSRFCookies(request: CloudFrontRequest) {
 		if (!this._csrfProtection) {
 			throw new Error(
@@ -286,10 +343,13 @@ export class Authenticator {
 		}
 
 		const requestParams = parse(request.querystring);
-		const requestCookies = request.headers.cookie.flatMap((h) =>
-			parseCookies(h.value),
+		const requestCookies = getCookieHeaders(request).flatMap((h) =>
+			parseRawCookies(h.value),
 		);
-		this._logger.debug({ msg: 'Validating CSRF Cookies', requestCookies });
+		this._logger.debug({
+			msg: 'Validating CSRF Cookies',
+			cookieNames: requestCookies.map(({ name }) => name),
+		});
 
 		const parsedState = JSON.parse(
 			Buffer.from(
@@ -329,11 +389,46 @@ export class Authenticator {
 			this._csrfProtection.nonceSigningSecret,
 		);
 
-		if (calculatedHmac !== nonceHmac) {
-			throw new Error(
-				`Nonce signature mismatch! Expected ${calculatedHmac} but got ${nonceHmac}`,
-			);
+		if (!signaturesMatch(calculatedHmac, nonceHmac)) {
+			throw new Error('Nonce signature mismatch');
 		}
+
+		if (!isNonceFresh(parsedState.nonce)) {
+			throw new Error('Nonce is expired or has an invalid timestamp');
+		}
+	}
+
+	/**
+	 * Name of a CSRF cookie. Browsers that enforce cookie prefixes accept a
+	 * `__Host-` cookie only from a secure origin, with Secure, Path=/ and no
+	 * Domain, so a sibling subdomain or a network attacker can't plant one
+	 * (cookie tossing), as long as the name is matched as the browser sent it
+	 * (see _getCSRFTokensFromCookie). That's why these cookies always use
+	 * Path=/ (CSRF_COOKIE_PATH), whatever cookiePath is.
+	 */
+	_getCSRFCookieName(suffix: keyof CSRFTokens): string {
+		return `__Host-${this._cookieBase}.${suffix}`;
+	}
+
+	/**
+	 * Set-Cookie headers that delete the CSRF cookies, with the same name, path
+	 * and (no) domain as when they are set.
+	 */
+	_getExpiredCSRFCookies(): string[] {
+		const cookieAttributes: CookieAttributes = {
+			expires: new Date(),
+			secure: true,
+			httpOnly: this._httpOnly,
+			sameSite: this._sameSite,
+			path: CSRF_COOKIE_PATH,
+		};
+		return [
+			PKCE_COOKIE_NAME_SUFFIX,
+			NONCE_COOKIE_NAME_SUFFIX,
+			NONCE_HMAC_COOKIE_NAME_SUFFIX,
+		].map((suffix) =>
+			serializeCookie(this._getCSRFCookieName(suffix), '', cookieAttributes),
+		);
 	}
 
 	_getOverridenCookieAttributes(
@@ -429,32 +524,8 @@ export class Authenticator {
 			),
 		];
 
-		// Clear CSRF Token Cookies
 		if (this._csrfProtection) {
-			// Domain attribute is always not set here as CSRF cookies are used
-			// exclusively by the CF distribution
-			const csrfCookieAttributes = {
-				...cookieAttributes,
-				domain: undefined,
-				expires: new Date(),
-			};
-			cookies.push(
-				serializeCookie(
-					`${this._cookieBase}.${PKCE_COOKIE_NAME_SUFFIX}`,
-					'',
-					csrfCookieAttributes,
-				),
-				serializeCookie(
-					`${this._cookieBase}.${NONCE_COOKIE_NAME_SUFFIX}`,
-					'',
-					csrfCookieAttributes,
-				),
-				serializeCookie(
-					`${this._cookieBase}.${NONCE_HMAC_COOKIE_NAME_SUFFIX}`,
-					'',
-					csrfCookieAttributes,
-				),
-			);
+			cookies.push(...this._getExpiredCSRFCookies());
 		}
 
 		const response: CloudFrontResultResponse = {
@@ -502,12 +573,11 @@ export class Authenticator {
 			throw new Error("Cookies weren't present in the request");
 		}
 
+		const cookies = cookieHeaders.flatMap((h) => parseCookies(h.value));
 		this._logger.debug({
 			msg: 'Extracting authentication token from request cookie',
-			cookieHeaders,
+			cookieNames: cookies.map(({ name }) => name),
 		});
-
-		const cookies = cookieHeaders.flatMap((h) => parseCookies(h.value));
 
 		const tokenCookieNamePrefix = `${this._cookieBase}.`;
 		const idTokenCookieNamePostfix = '.idToken';
@@ -538,7 +608,10 @@ export class Authenticator {
 			);
 		}
 
-		this._logger.debug({ msg: 'Found tokens in cookie', tokens });
+		this._logger.debug({
+			msg: 'Found tokens in cookie',
+			tokenNames: tokenNames(tokens),
+		});
 		return tokens;
 	}
 
@@ -556,29 +629,58 @@ export class Authenticator {
 			throw new Error("Cookies weren't present in the request");
 		}
 
+		// Browsers check the __Host- prefix on the name as it was set, so compare
+		// that name: one that only decodes or trims to a CSRF cookie name (such
+		// as %5F_Host-…) belongs to a cookie that a sibling subdomain or a network
+		// attacker can plant.
+		const cookies = cookieHeaders.flatMap((h) => parseRawCookies(h.value));
 		this._logger.debug({
 			msg: 'Extracting CSRF tokens from request cookie',
-			cookieHeaders,
+			cookieNames: cookies.map(({ name }) => name),
 		});
-
-		const cookies = cookieHeaders.flatMap((h) => parseCookies(h.value));
-		const csrfTokens = cookies.reduce<CSRFTokens>((tokens, { name, value }) => {
-			if (name.startsWith(this._cookieBase)) {
-				[
-					NONCE_COOKIE_NAME_SUFFIX,
-					NONCE_HMAC_COOKIE_NAME_SUFFIX,
-					PKCE_COOKIE_NAME_SUFFIX,
-				].forEach((key) => {
-					if (name.endsWith(`.${key}`)) {
-						tokens[key] = value;
-					}
-				});
+		const csrfTokens: CSRFTokens = {};
+		for (const suffix of [
+			NONCE_COOKIE_NAME_SUFFIX,
+			NONCE_HMAC_COOKIE_NAME_SUFFIX,
+			PKCE_COOKIE_NAME_SUFFIX,
+		]) {
+			const name = this._getCSRFCookieName(suffix);
+			const values = cookies.filter((c) => c.name === name);
+			// Browsers that enforce the __Host- prefix keep one cookie per name for
+			// this host. A second one was planted in a browser that doesn't enforce
+			// it, or the request didn't come from a browser.
+			if (values.length > 1) {
+				throw new Error(`The request has more than one ${suffix} cookie`);
 			}
-			return tokens;
-		}, {});
+			if (values.length === 1) {
+				csrfTokens[suffix] = values[0].value;
+			}
+		}
 
-		this._logger.debug({ msg: 'Found CSRF tokens in cookie', csrfTokens });
+		this._logger.debug({
+			msg: 'Found CSRF tokens in cookie',
+			tokenNames: tokenNames(csrfTokens),
+		});
 		return csrfTokens;
+	}
+
+	/**
+	 * Extract the PKCE code verifier from the request cookies.
+	 * @param  {Array}  cookieHeaders 'Cookie' request headers.
+	 * @return {String} The code verifier. Throws if it is missing, so that a code
+	 * is never exchanged without one when CSRF protection is enabled.
+	 */
+	_getCodeVerifierFromCookie(
+		cookieHeaders:
+			Array<{ key?: string | undefined; value: string }> | undefined,
+	): string {
+		const { pkce } = this._getCSRFTokensFromCookie(cookieHeaders);
+		if (!pkce) {
+			throw new Error(
+				"Your browser didn't send the pkce cookie along, but it is required for security (prevent CSRF).",
+			);
+		}
+		return pkce;
 	}
 
 	/**
@@ -640,22 +742,20 @@ export class Authenticator {
 		} as const;
 		this._logger.debug({
 			msg: 'Revoking refreshToken...',
-			request: revokeRequest,
-			refreshToken: tokens.refreshToken,
+			// Not the request: it holds the client secret and the refresh token
+			url: revokeRequest.url,
 		});
 		return axios
 			.request(revokeRequest)
 			.then(() => {
-				this._logger.debug({
-					msg: 'Revoked refreshToken',
-					refreshToken: tokens.refreshToken,
-				});
+				this._logger.debug('Revoked refreshToken');
 			})
-			.catch((err: unknown) => {
+			.catch((reason: unknown) => {
+				const err = withoutRequest(reason);
 				this._logger.error({
 					msg: 'Unable to revoke refreshToken',
-					request: revokeRequest,
-					err: JSON.stringify(err),
+					url: revokeRequest.url,
+					err,
 				});
 				throw err;
 			});
@@ -665,7 +765,10 @@ export class Authenticator {
 		event: CloudFrontRequestEvent,
 		tokens: Tokens = {},
 	): Promise<CloudFrontResultResponse> {
-		this._logger.info({ msg: 'Clearing cookies...', event, tokens });
+		this._logger.info({
+			msg: 'Clearing cookies...',
+			path: event.Records[0].cf.request.uri,
+		});
 		const { request } = event.Records[0].cf;
 		const cfDomain = request.headers.host[0].value;
 		const requestParams = parse(request.querystring);
@@ -694,7 +797,6 @@ export class Authenticator {
 			const username = decoded['cognito:username'];
 			this._logger.info({
 				msg: 'Token verified. Clearing cookies...',
-				idToken: tokens.idToken,
 				username,
 			});
 
@@ -725,9 +827,8 @@ export class Authenticator {
 		} catch (_err) {
 			this._logger.info({
 				msg: 'Unable to verify token. Inferring data from request cookies and clearing them...',
-				idToken: tokens.idToken,
 			});
-			const requestCookies = request.headers.cookie.flatMap((h) =>
+			const requestCookies = getCookieHeaders(request).flatMap((h) =>
 				parseCookies(h.value),
 			);
 			for (const { name } of requestCookies) {
@@ -735,6 +836,9 @@ export class Authenticator {
 					responseCookies.push(serializeCookie(name, '', cookieAttributes));
 				}
 			}
+		}
+		if (this._csrfProtection) {
+			responseCookies.push(...this._getExpiredCSRFCookies());
 		}
 
 		const response: CloudFrontResultResponse = {
@@ -817,6 +921,11 @@ export class Authenticator {
 			params.append('state', state);
 		}
 
+		if (this._csrfProtection && csrfTokens.pkceHash) {
+			params.append('code_challenge', csrfTokens.pkceHash);
+			params.append('code_challenge_method', 'S256');
+		}
+
 		const userPoolUrl = `https://${this._userPoolDomain}/authorize?${params}`;
 
 		this._logger.debug(
@@ -830,21 +939,21 @@ export class Authenticator {
 				secure: true,
 				httpOnly: this._httpOnly,
 				sameSite: this._sameSite,
-				path: this._cookiePath,
+				path: CSRF_COOKIE_PATH,
 			};
 			cookies = [
 				serializeCookie(
-					`${this._cookieBase}.${PKCE_COOKIE_NAME_SUFFIX}`,
+					this._getCSRFCookieName(PKCE_COOKIE_NAME_SUFFIX),
 					csrfTokens.pkce || '',
 					cookieAttributes,
 				),
 				serializeCookie(
-					`${this._cookieBase}.${NONCE_COOKIE_NAME_SUFFIX}`,
+					this._getCSRFCookieName(NONCE_COOKIE_NAME_SUFFIX),
 					csrfTokens.nonce || '',
 					cookieAttributes,
 				),
 				serializeCookie(
-					`${this._cookieBase}.${NONCE_HMAC_COOKIE_NAME_SUFFIX}`,
+					this._getCSRFCookieName(NONCE_HMAC_COOKIE_NAME_SUFFIX),
 					csrfTokens.nonceHmac || '',
 					cookieAttributes,
 				),
@@ -912,31 +1021,35 @@ export class Authenticator {
 				this._logoutConfiguration &&
 				request.uri.startsWith(this._logoutConfiguration.logoutUri)
 			) {
-				this._logger.info({ msg: 'Revoking tokens', tokens });
+				this._logger.info({
+					msg: 'Revoking tokens',
+					tokenNames: tokenNames(tokens),
+				});
 				await this._revokeTokens(tokens);
 
-				this._logger.info({ msg: 'Revoked tokens. Clearing cookies', tokens });
+				this._logger.info({ msg: 'Revoked tokens. Clearing cookies' });
 				return await this._clearCookies(event, tokens);
 			}
 			try {
-				this._logger.debug({ msg: 'Verifying token...', tokens });
+				this._logger.debug('Verifying id token...');
 				const user = await this._jwtVerifier.verify(tokens.idToken as string);
+				// Not the whole payload: its claims can include personal data, such
+				// as the email address and phone number.
 				this._logger.info({
 					msg: 'Forwarding request',
 					path: request.uri,
-					user,
+					username: user['cognito:username'],
+					sub: user.sub,
 				});
 				return request;
 			} catch (err) {
 				this._logger.info({
 					msg: 'Token verification failed',
-					tokens,
-					refreshToken: tokens.refreshToken,
+					tokenNames: tokenNames(tokens),
 				});
 				if (tokens.refreshToken) {
 					this._logger.debug({
 						msg: 'Verifying idToken failed, verifying refresh token instead...',
-						tokens,
 						err,
 					});
 					return await this._fetchTokensFromRefreshToken(
@@ -965,16 +1078,41 @@ export class Authenticator {
 
 			const requestParams = parse(request.querystring);
 			if (requestParams.code) {
-				return this._fetchTokensFromCode(
-					redirectURI,
-					requestParams.code as string,
-				).then((tokens) =>
-					this._getRedirectResponse(
+				if (this._csrfProtection) {
+					// Same check as in handleParseAuth, before exchanging the code
+					try {
+						this._validateCSRFCookies(request);
+					} catch (csrfErr) {
+						// The response stays generic: error details are for the logs only.
+						this._logger.debug({
+							msg: 'Invalid CSRF cookies, not exchanging the code for tokens',
+							err: csrfErr instanceof Error ? csrfErr.message : String(csrfErr),
+						});
+						return { ...BAD_REQUEST_RESPONSE };
+					}
+				}
+				try {
+					const tokens = await this._fetchTokensFromCode(
+						redirectURI,
+						requestParams.code as string,
+						this._csrfProtection
+							? this._getCodeVerifierFromCookie(request.headers.cookie)
+							: undefined,
+					);
+					return await this._getRedirectResponse(
 						tokens,
 						cfDomain,
 						this._getRedirectUriFromState(requestParams.state as string),
-					),
-				);
+					);
+				} catch (exchangeErr) {
+					// As in handleParseAuth, e.g. for a code that was already used: the
+					// response stays generic, error details are for the logs only.
+					this._logger.debug({
+						msg: 'Unable to exchange code for tokens',
+						err: exchangeErr,
+					});
+					return { ...BAD_REQUEST_RESPONSE };
+				}
 			} else {
 				return this._getRedirectToCognitoUserPoolResponse(request, redirectURI);
 			}
@@ -1003,13 +1141,14 @@ export class Authenticator {
 		try {
 			const tokens = this._getTokensFromCookie(request.headers.cookie);
 
-			this._logger.debug({ msg: 'Verifying token...', tokens });
+			this._logger.debug('Verifying id token...');
 			const user = await this._jwtVerifier.verify(tokens.idToken as string);
 
 			this._logger.info({
 				msg: 'Redirecting user to',
 				path: redirectURI,
-				user,
+				username: user['cognito:username'],
+				sub: user.sub,
 			});
 			return {
 				status: '302',
@@ -1053,18 +1192,26 @@ export class Authenticator {
 		const cfDomain = request.headers.host[0].value;
 		const requestParams = parse(request.querystring);
 
+		// A configuration error, not a bad request: reject, so that the Lambda
+		// runtime logs it whatever logLevel is
+		if (!this._parseAuthPath) {
+			throw new Error('parseAuthPath is not set');
+		}
+
 		try {
-			if (!this._parseAuthPath) {
-				throw new Error('parseAuthPath is not set');
-			}
 			const redirectURI = `https://${cfDomain}/${this._parseAuthPath}`;
 			if (requestParams.code) {
+				let codeVerifier: string | undefined;
 				if (this._csrfProtection) {
 					this._validateCSRFCookies(request);
+					codeVerifier = this._getCodeVerifierFromCookie(
+						request.headers.cookie,
+					);
 				}
 				const tokens = await this._fetchTokensFromCode(
 					redirectURI,
 					requestParams.code as string,
+					codeVerifier,
 				);
 				const location = this._getRedirectUriFromState(
 					requestParams.state as string,
@@ -1076,11 +1223,9 @@ export class Authenticator {
 				throw new Error('OAuth code parameter not found');
 			}
 		} catch (err) {
+			// The response stays generic: error details are for the logs only.
 			this._logger.debug({ msg: 'Unable to exchange code for tokens', err });
-			return {
-				status: '400',
-				body: String(err),
-			};
+			return { ...BAD_REQUEST_RESPONSE };
 		}
 	}
 
@@ -1107,16 +1252,24 @@ export class Authenticator {
 		try {
 			let tokens = this._getTokensFromCookie(request.headers.cookie);
 
-			this._logger.debug({ msg: 'Verifying token...', tokens });
+			this._logger.debug('Verifying id token...');
 			const user = await this._jwtVerifier.verify(tokens.idToken as string);
 
-			this._logger.debug({ msg: 'Refreshing tokens...', tokens, user });
+			this._logger.debug({
+				msg: 'Refreshing tokens...',
+				username: user['cognito:username'],
+				sub: user.sub,
+			});
 			tokens = await this._fetchTokensFromRefreshToken(
 				redirectURI,
 				tokens.refreshToken as string,
 			);
 
-			this._logger.debug({ msg: 'Refreshed tokens...', tokens, user });
+			this._logger.debug({
+				msg: 'Refreshed tokens...',
+				username: user['cognito:username'],
+				sub: user.sub,
+			});
 			return await this._getRedirectResponse(tokens, cfDomain, redirectURI);
 		} catch (err) {
 			this._logger.debug("User isn't authenticated: %s", err);
@@ -1153,10 +1306,13 @@ export class Authenticator {
 		try {
 			const tokens = this._getTokensFromCookie(request.headers.cookie);
 
-			this._logger.info({ msg: 'Revoking tokens', tokens });
+			this._logger.info({
+				msg: 'Revoking tokens',
+				tokenNames: tokenNames(tokens),
+			});
 			await this._revokeTokens(tokens);
 
-			this._logger.info({ msg: 'Revoked tokens. Clearing cookies...', tokens });
+			this._logger.info({ msg: 'Revoked tokens. Clearing cookies...' });
 			return await this._clearCookies(event, tokens);
 		} catch (_err) {
 			this._logger.info({

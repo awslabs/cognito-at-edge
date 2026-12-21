@@ -89,7 +89,7 @@ test.describe('handleParseAuth', () => {
 			PARSE_AUTH_PATH,
 		);
 		expect(response.status()).toBe(400);
-		expect(await response.text()).toContain('OAuth code parameter not found');
+		expect(await response.text()).toBe('Bad Request');
 	});
 });
 

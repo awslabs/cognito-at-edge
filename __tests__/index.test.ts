@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/ban-ts-comment */
-import axios from 'axios';
+import axios, { AxiosError, AxiosResponse } from 'axios';
+import { createHash } from 'crypto';
 import {
 	CloudFrontRequest,
 	CloudFrontRequestEvent,
@@ -7,10 +8,16 @@ import {
 } from 'aws-lambda';
 import { Authenticator, AuthenticatorParams } from '../src/';
 import { serializeCookie, SameSite } from '../src/util/cookie';
+import { parse } from 'querystring';
 import {
+	CSRF_CONFIG,
+	CSRFTokens,
+	generateCSRFTokens,
 	NONCE_COOKIE_NAME_SUFFIX,
 	NONCE_HMAC_COOKIE_NAME_SUFFIX,
 	PKCE_COOKIE_NAME_SUFFIX,
+	signNonce,
+	urlSafe,
 } from '../src/util/csrf';
 import type {
 	CognitoJwtVerifierSingleUserPool,
@@ -87,6 +94,35 @@ describe('private functions', () => {
 			accessToken: tokenData.access_token,
 			idToken: tokenData.id_token,
 		});
+	});
+
+	test('should send the PKCE code verifier', async () => {
+		const spyAxiosRequest = jest
+			.spyOn(axios, 'request')
+			.mockResolvedValue({ data: tokenData });
+
+		await authenticator._fetchTokensFromCode(
+			'htt://redirect',
+			'AUTH_CODE',
+			'my-code-verifier',
+		);
+
+		const { data } = spyAxiosRequest.mock.calls[0][0] as { data: string };
+		expect(parse(data)).toMatchObject({
+			code: 'AUTH_CODE',
+			code_verifier: 'my-code-verifier',
+		});
+	});
+
+	test('should not send a code verifier when none is given', async () => {
+		const spyAxiosRequest = jest
+			.spyOn(axios, 'request')
+			.mockResolvedValue({ data: tokenData });
+
+		await authenticator._fetchTokensFromCode('htt://redirect', 'AUTH_CODE');
+
+		const { data } = spyAxiosRequest.mock.calls[0][0] as { data: string };
+		expect(parse(data)).not.toHaveProperty('code_verifier');
 	});
 
 	test('should throw if unable to fetch token', async () => {
@@ -526,19 +562,56 @@ describe('private functions', () => {
 				},
 				{
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${PKCE_COOKIE_NAME_SUFFIX}=; Path=${cookiePath}; Expires=${TEST_DATE.toUTCString()}; Secure`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${PKCE_COOKIE_NAME_SUFFIX}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure`,
 				},
 				{
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_COOKIE_NAME_SUFFIX}=; Path=${cookiePath}; Expires=${TEST_DATE.toUTCString()}; Secure`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_COOKIE_NAME_SUFFIX}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure`,
 				},
 				{
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_HMAC_COOKIE_NAME_SUFFIX}=; Path=${cookiePath}; Expires=${TEST_DATE.toUTCString()}; Secure`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_HMAC_COOKIE_NAME_SUFFIX}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure`,
 				},
 			]),
 		);
 		expect(spyJwtVerify).toHaveBeenCalledTimes(1);
+	});
+
+	test('should clear the CSRF cookies at the root path when cookiePath is not set', async () => {
+		const csrfAuthenticator = new TestAuthenticator({
+			region: 'us-east-1',
+			userPoolId: 'us-east-1_abcdef123',
+			userPoolAppId: '123456789qwertyuiop987abcd',
+			userPoolDomain: 'my-cognito-domain.auth.us-east-1.amazoncognito.com',
+			csrfProtection: {
+				nonceSigningSecret: 'foo-bar',
+			},
+		});
+		jest
+			.spyOn(csrfAuthenticator._jwtVerifier, 'verify')
+			.mockResolvedValueOnce(createMockCognitoPayload('toto'));
+
+		const response = await csrfAuthenticator._getRedirectResponse(
+			{
+				accessToken: tokenData.access_token,
+				idToken: tokenData.id_token,
+			},
+			'example.com',
+			'/docs/guide/page',
+		);
+
+		expect(response.headers?.['set-cookie']).toStrictEqual(
+			expect.arrayContaining(
+				[
+					PKCE_COOKIE_NAME_SUFFIX,
+					NONCE_COOKIE_NAME_SUFFIX,
+					NONCE_HMAC_COOKIE_NAME_SUFFIX,
+				].map((suffix) => ({
+					key: 'Set-Cookie',
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${suffix}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure`,
+				})),
+			),
+		);
 	});
 
 	test('should use overriden cookie settings', async () => {
@@ -631,15 +704,15 @@ describe('private functions', () => {
 				},
 				{
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${PKCE_COOKIE_NAME_SUFFIX}=; Path=${cookiePath}; Expires=${TEST_DATE.toUTCString()}; Secure; HttpOnly`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${PKCE_COOKIE_NAME_SUFFIX}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure; HttpOnly`,
 				},
 				{
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_COOKIE_NAME_SUFFIX}=; Path=${cookiePath}; Expires=${TEST_DATE.toUTCString()}; Secure; HttpOnly`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_COOKIE_NAME_SUFFIX}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure; HttpOnly`,
 				},
 				{
 					key: 'Set-Cookie',
-					value: `CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_HMAC_COOKIE_NAME_SUFFIX}=; Path=${cookiePath}; Expires=${TEST_DATE.toUTCString()}; Secure; HttpOnly`,
+					value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${NONCE_HMAC_COOKIE_NAME_SUFFIX}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure; HttpOnly`,
 				},
 			]),
 		);
@@ -727,8 +800,9 @@ describe('private functions', () => {
 			tokensInState = {},
 			tokensInCookie = {},
 		): CloudFrontRequest {
-			const state = Buffer.from(JSON.stringify(tokensInState)).toString(
-				'base64',
+			// base64url, as in generateCSRFTokens: a "+" would become a space
+			const state = urlSafe.stringify(
+				Buffer.from(JSON.stringify(tokensInState)).toString('base64'),
 			);
 
 			const cookieHeaders: Array<{ key?: string | undefined; value: string }> =
@@ -736,7 +810,7 @@ describe('private functions', () => {
 			for (const [name, value] of Object.entries(tokensInCookie)) {
 				cookieHeaders.push({
 					key: 'cookie',
-					value: `${authenticator._cookieBase}.${name}=${String(value)}`,
+					value: `${authenticator._getCSRFCookieName(name as keyof CSRFTokens)}=${String(value)}`,
 				});
 			}
 			return {
@@ -754,6 +828,14 @@ describe('private functions', () => {
 			authenticator._csrfProtection = {
 				nonceSigningSecret: 'foo-bar',
 			};
+		});
+
+		test('should throw error when the request has no cookie header', () => {
+			const request = buildRequest({ nonce: 'nonce-value' }, {});
+			delete request.headers.cookie;
+			expect(() => {
+				authenticator._validateCSRFCookies(request);
+			}).toThrow("Cookies weren't present in the request");
 		});
 
 		test('should throw error when nonce cookie is not present', () => {
@@ -811,7 +893,169 @@ describe('private functions', () => {
 			);
 			expect(() => {
 				authenticator._validateCSRFCookies(request);
-			}).toThrow('Nonce signature mismatch!');
+			}).toThrow('Nonce signature mismatch');
+		});
+
+		function buildRequestFromTokens(
+			tokens: { nonce: string; nonceHmac: string; pkce: string },
+			stateNonce: string = tokens.nonce,
+		): CloudFrontRequest {
+			return buildRequest(
+				{ [NONCE_COOKIE_NAME_SUFFIX]: stateNonce },
+				{
+					[NONCE_COOKIE_NAME_SUFFIX]: tokens.nonce,
+					[NONCE_HMAC_COOKIE_NAME_SUFFIX]: tokens.nonceHmac,
+					[PKCE_COOKIE_NAME_SUFFIX]: tokens.pkce,
+				},
+			);
+		}
+
+		test('should accept valid CSRF cookies', () => {
+			const tokens = generateCSRFTokens('/', 'foo-bar');
+
+			expect(() => {
+				authenticator._validateCSRFCookies(buildRequestFromTokens(tokens));
+			}).not.toThrow();
+		});
+
+		test.each([
+			[
+				'without the __Host- prefix',
+				(suffix: string) => `${authenticator._cookieBase}.${suffix}`,
+			],
+			[
+				'with another name ending like a CSRF cookie',
+				(suffix: string) =>
+					`__Host-${authenticator._cookieBase}.toto.${suffix}`,
+			],
+			[
+				'with a name that only decodes to a CSRF cookie name',
+				(suffix: string) => `%5F_Host-${authenticator._cookieBase}.${suffix}`,
+			],
+			[
+				'with a name that only trims to a CSRF cookie name',
+				// A no-break space, which browsers don't trim
+				(suffix: string) =>
+					`\u00A0__Host-${authenticator._cookieBase}.${suffix}`,
+			],
+		])('should ignore CSRF cookies %s', (_, cookieName) => {
+			const tokens = generateCSRFTokens('/', 'foo-bar');
+			const request = buildRequestFromTokens(tokens);
+			request.headers.cookie = Object.entries({
+				[NONCE_COOKIE_NAME_SUFFIX]: tokens.nonce,
+				[NONCE_HMAC_COOKIE_NAME_SUFFIX]: tokens.nonceHmac,
+				[PKCE_COOKIE_NAME_SUFFIX]: tokens.pkce,
+			}).map(([suffix, value]) => ({
+				key: 'cookie',
+				value: `${cookieName(suffix)}=${value}`,
+			}));
+
+			expect(
+				authenticator._getCSRFTokensFromCookie(request.headers.cookie),
+			).toStrictEqual({});
+			expect(() => {
+				authenticator._validateCSRFCookies(request);
+			}).toThrow("Your browser didn't send the nonce cookie along");
+		});
+
+		test('should not count a cookie whose name only decodes to a CSRF cookie name as a second one', () => {
+			const tokens = generateCSRFTokens('/', 'foo-bar');
+			const request = buildRequestFromTokens(tokens);
+			request.headers.cookie.push({
+				key: 'cookie',
+				value: `%5F_Host-${authenticator._cookieBase}.${NONCE_COOKIE_NAME_SUFFIX}=planted-value`,
+			});
+
+			expect(() => {
+				authenticator._validateCSRFCookies(request);
+			}).not.toThrow();
+		});
+
+		test.each([
+			NONCE_COOKIE_NAME_SUFFIX,
+			NONCE_HMAC_COOKIE_NAME_SUFFIX,
+			PKCE_COOKIE_NAME_SUFFIX,
+		])('should reject a request with two %s cookies', (suffix) => {
+			const tokens = generateCSRFTokens('/', 'foo-bar');
+			const request = buildRequestFromTokens(tokens);
+			request.headers.cookie.push({
+				key: 'cookie',
+				value: `${authenticator._getCSRFCookieName(suffix)}=planted-value`,
+			});
+
+			expect(() => {
+				authenticator._validateCSRFCookies(request);
+			}).toThrow(`The request has more than one ${suffix} cookie`);
+		});
+
+		test('should throw a generic error on a signature mismatch', () => {
+			const nonce = `${Date.now() / 1000}Tarbitrary-nonce`;
+			const expectedHmac = signNonce(nonce, 'foo-bar');
+			const clientHmac = 'client-supplied-nonce-hmac';
+			const request = buildRequestFromTokens({
+				nonce,
+				nonceHmac: clientHmac,
+				pkce: 'pkce-value',
+			});
+
+			let error: unknown;
+			try {
+				authenticator._validateCSRFCookies(request);
+			} catch (err) {
+				error = err;
+			}
+			expect(error).toBeInstanceOf(Error);
+			expect((error as Error).message).not.toContain(expectedHmac);
+			expect((error as Error).message).not.toContain(clientHmac);
+		});
+
+		test('should reject a signature of a different length', () => {
+			const tokens = generateCSRFTokens('/', 'foo-bar');
+			const request = buildRequestFromTokens({
+				...tokens,
+				nonceHmac: tokens.nonceHmac.slice(1),
+			});
+
+			expect(() => {
+				authenticator._validateCSRFCookies(request);
+			}).toThrow('Nonce signature mismatch');
+		});
+
+		test('should reject a correctly signed nonce older than nonceMaxAge', () => {
+			const tokens = generateCSRFTokens('/', 'foo-bar');
+			jest.setSystemTime(
+				TEST_DATE.getTime() + (CSRF_CONFIG.nonceMaxAge + 1) * 1000,
+			);
+
+			expect(() => {
+				authenticator._validateCSRFCookies(buildRequestFromTokens(tokens));
+			}).toThrow('Nonce is expired or has an invalid timestamp');
+		});
+
+		test('should accept a correctly signed nonce within nonceMaxAge', () => {
+			const tokens = generateCSRFTokens('/', 'foo-bar');
+			jest.setSystemTime(TEST_DATE.getTime() + CSRF_CONFIG.nonceMaxAge * 1000);
+
+			expect(() => {
+				authenticator._validateCSRFCookies(buildRequestFromTokens(tokens));
+			}).not.toThrow();
+		});
+
+		test.each([
+			['an epoch timestamp', '0Tarbitrary-nonce'],
+			['a future timestamp', `${TEST_DATE.getTime() / 1000 + 3600}Tnonce`],
+			['no timestamp', 'arbitrary-nonce'],
+			['a malformed timestamp', 'abcTarbitrary-nonce'],
+		])('should reject a correctly signed nonce with %s', (_, nonce) => {
+			const request = buildRequestFromTokens({
+				nonce,
+				nonceHmac: signNonce(nonce, 'foo-bar'),
+				pkce: 'pkce-value',
+			});
+
+			expect(() => {
+				authenticator._validateCSRFCookies(request);
+			}).toThrow('Nonce is expired or has an invalid timestamp');
 		});
 	});
 
@@ -875,6 +1119,21 @@ describe('private functions', () => {
 			);
 		});
 
+		test('should redirect when the request has no cookie header', async () => {
+			jest
+				.spyOn(authenticator._jwtVerifier, 'verify')
+				.mockRejectedValueOnce(new Error());
+			const request = getCloudfrontRequest();
+			Reflect.deleteProperty(request.Records[0].cf.request.headers, 'cookie');
+			const response = await authenticator._clearCookies(request);
+			expect(response).toStrictEqual(
+				expect.objectContaining({ status: '302' }),
+			);
+			expect(response.headers?.['location']?.[0]?.value).toStrictEqual(
+				'https://d111111abcdef8.cloudfront.net',
+			);
+		});
+
 		test('should clear cookies and redirect to logoutRedirectUri', async () => {
 			jest
 				.spyOn(authenticator._jwtVerifier, 'verify')
@@ -916,6 +1175,40 @@ describe('private functions', () => {
 				'https://foobar.com',
 			);
 		});
+
+		test.each([
+			['the tokens are verified', true],
+			["the tokens can't be verified", false],
+		])(
+			'should clear the CSRF cookies with csrfProtection when %s',
+			async (_, verified) => {
+				const spyVerify = jest.spyOn(authenticator._jwtVerifier, 'verify');
+				if (verified) {
+					spyVerify.mockResolvedValueOnce(createMockCognitoPayload());
+				} else {
+					spyVerify.mockRejectedValueOnce(new Error());
+				}
+				authenticator._csrfProtection = {
+					nonceSigningSecret: 'foo-bar',
+				};
+				const response = await authenticator._clearCookies(
+					getCloudfrontRequest(),
+					{ idToken: tokenData.id_token },
+				);
+				expect(response.headers?.['set-cookie']).toStrictEqual(
+					expect.arrayContaining(
+						[
+							PKCE_COOKIE_NAME_SUFFIX,
+							NONCE_COOKIE_NAME_SUFFIX,
+							NONCE_HMAC_COOKIE_NAME_SUFFIX,
+						].map((suffix) => ({
+							key: 'Set-Cookie',
+							value: `__Host-CognitoIdentityServiceProvider.123456789qwertyuiop987abcd.${suffix}=; Path=/; Expires=${TEST_DATE.toUTCString()}; Secure`,
+						})),
+					),
+				);
+			},
+		);
 
 		test('should clear cookies and redirect to cf domain', async () => {
 			jest
@@ -1266,6 +1559,33 @@ describe('handle', () => {
 		);
 	});
 
+	test('should return a generic 400 if the code exchange fails', async () => {
+		spyJwtVerify.mockRejectedValueOnce(new Error());
+		const error = new AxiosError(
+			'Request failed with status code 400',
+			'ERR_BAD_REQUEST',
+			undefined,
+			undefined,
+			{
+				status: 400,
+				data: { error: 'invalid_grant' },
+			} as AxiosResponse,
+		);
+		spyGetTokensFromCode.mockRejectedValueOnce(error);
+		const spyDebug = jest.spyOn(authenticator._logger, 'debug');
+		const request = getCloudfrontRequest();
+		request.Records[0].cf.request.querystring = 'code=54fe5f4e&state=L2xvbA';
+
+		const result = await authenticator.handle(request);
+
+		expect(result).toStrictEqual({ status: '400', body: 'Bad Request' });
+		expect(spyGetRedirectResponse).not.toHaveBeenCalled();
+		expect(spyDebug).toHaveBeenCalledWith({
+			msg: 'Unable to exchange code for tokens',
+			err: error,
+		});
+	});
+
 	test('should fetch and set token if code is present (custom redirect)', async () => {
 		const authenticatorWithCustomRedirect = new Authenticator({
 			region: 'us-east-1',
@@ -1296,6 +1616,7 @@ describe('handle', () => {
 		expect(spyFetchTokensFromCode).toHaveBeenCalledWith(
 			'https://d111111abcdef8.cloudfront.net/custom/login/path',
 			'54fe5f4e',
+			undefined,
 		);
 		expect(spyGetRedirectResponse).toHaveBeenCalledWith(
 			tokenData,
@@ -1304,32 +1625,202 @@ describe('handle', () => {
 		);
 	});
 
-	test('should fetch and set token if code is present and when csrfProtection is enabled', async () => {
-		spyJwtVerify.mockRejectedValueOnce(new Error());
-		spyGetTokensFromCode.mockResolvedValueOnce(tokenData);
-		spyGetRedirectResponse.mockReturnValueOnce({
-			response: 'toto',
-		});
-		authenticator._csrfProtection = {
-			nonceSigningSecret: 'foobar',
+	describe('callback with csrfProtection enabled', () => {
+		type Tokens = ReturnType<typeof generateCSRFTokens>;
+
+		const buildCallback = (
+			state: string,
+			cookies: Partial<Record<'nonce' | 'nonceHmac' | 'pkce', string>>,
+		) => {
+			const event = getCloudfrontRequest();
+			const { request } = event.Records[0].cf;
+			request.querystring = `code=54fe5f4e&state=${state}`;
+			request.headers.cookie = Object.entries(cookies).map(([name, value]) => ({
+				key: 'cookie',
+				value: `${authenticator._getCSRFCookieName(name as keyof CSRFTokens)}=${value}`,
+			}));
+			return event;
 		};
-		const encodedState = Buffer.from(
-			JSON.stringify({ redirect_uri: '/lol' }),
-		).toString('base64');
-		const request = getCloudfrontRequest();
-		request.Records[0].cf.request.querystring = `code=54fe5f4e&state=${encodedState}`;
 
-		const result = await authenticator.handle(request);
+		const cookiesOf = (tokens: Tokens) => ({
+			[NONCE_COOKIE_NAME_SUFFIX]: tokens.nonce,
+			[NONCE_HMAC_COOKIE_NAME_SUFFIX]: tokens.nonceHmac,
+			[PKCE_COOKIE_NAME_SUFFIX]: tokens.pkce,
+		});
 
-		expect(result).toStrictEqual({ response: 'toto' });
-		expect(spyJwtVerify).toHaveBeenCalledTimes(1);
-		expect(spyGetTokensFromCode).toHaveBeenCalledTimes(1);
-		expect(spyGetRedirectResponse).toHaveBeenCalledWith(
-			tokenData,
-			'd111111abcdef8.cloudfront.net',
-			'/lol',
+		beforeEach(() => {
+			spyJwtVerify.mockRejectedValueOnce(new Error());
+			authenticator._csrfProtection = {
+				nonceSigningSecret: 'foobar',
+			};
+		});
+
+		test('should exchange the code with the PKCE code verifier when the CSRF cookies are valid', async () => {
+			spyGetTokensFromCode.mockResolvedValueOnce(tokenData);
+			spyGetRedirectResponse.mockReturnValueOnce({ response: 'toto' });
+			const tokens = generateCSRFTokens('/lol', 'foobar');
+
+			const result = await authenticator.handle(
+				buildCallback(tokens.state, cookiesOf(tokens)),
+			);
+
+			expect(result).toStrictEqual({ response: 'toto' });
+			expect(spyGetTokensFromCode).toHaveBeenCalledWith(
+				'https://d111111abcdef8.cloudfront.net',
+				'54fe5f4e',
+				tokens.pkce,
+			);
+			expect(spyGetRedirectResponse).toHaveBeenCalledWith(
+				tokenData,
+				'd111111abcdef8.cloudfront.net',
+				'/lol',
+			);
+		});
+
+		test.each<[string, (tokens: Tokens) => CloudFrontRequestEvent]>([
+			[
+				'the state comes from another login',
+				(tokens) =>
+					buildCallback(
+						generateCSRFTokens('/lol', 'foobar').state,
+						cookiesOf(tokens),
+					),
+			],
+			[
+				'the nonceHmac does not match the nonce',
+				(tokens) =>
+					buildCallback(tokens.state, {
+						...cookiesOf(tokens),
+						[NONCE_HMAC_COOKIE_NAME_SUFFIX]: 'forged-nonce-hmac',
+					}),
+			],
+			[
+				'the nonce cookie is missing',
+				(tokens) =>
+					buildCallback(tokens.state, {
+						[NONCE_HMAC_COOKIE_NAME_SUFFIX]: tokens.nonceHmac,
+						[PKCE_COOKIE_NAME_SUFFIX]: tokens.pkce,
+					}),
+			],
+			[
+				'the pkce cookie is missing',
+				(tokens) =>
+					buildCallback(tokens.state, {
+						[NONCE_COOKIE_NAME_SUFFIX]: tokens.nonce,
+						[NONCE_HMAC_COOKIE_NAME_SUFFIX]: tokens.nonceHmac,
+					}),
+			],
+			[
+				'there is no cookie header',
+				(tokens) => {
+					const event = buildCallback(tokens.state, {});
+					// @ts-expect-error CloudFront omits the header when there are no cookies
+					event.Records[0].cf.request.headers.cookie = undefined;
+					return event;
+				},
+			],
+			[
+				'the state is not a CSRF state',
+				(tokens) => buildCallback('/lol', cookiesOf(tokens)),
+			],
+			[
+				'a CSRF cookie is sent twice',
+				(tokens) => {
+					const event = buildCallback(tokens.state, cookiesOf(tokens));
+					event.Records[0].cf.request.headers.cookie.push({
+						key: 'cookie',
+						value: `${authenticator._getCSRFCookieName(NONCE_COOKIE_NAME_SUFFIX)}=${tokens.nonce}`,
+					});
+					return event;
+				},
+			],
+			[
+				'the nonce is older than nonceMaxAge',
+				(tokens) => {
+					jest.setSystemTime(
+						TEST_DATE.getTime() + (CSRF_CONFIG.nonceMaxAge + 1) * 1000,
+					);
+					return buildCallback(tokens.state, cookiesOf(tokens));
+				},
+			],
+		])(
+			'should return a generic 400 without exchanging the code when %s',
+			async (_, buildEvent) => {
+				const spyAxiosRequest = jest.spyOn(axios, 'request');
+				const tokens = generateCSRFTokens('/lol', 'foobar');
+
+				const result = await authenticator.handle(buildEvent(tokens));
+
+				expect(result).toStrictEqual({ status: '400', body: 'Bad Request' });
+				expect(spyGetTokensFromCode).not.toHaveBeenCalled();
+				expect(spyAxiosRequest).not.toHaveBeenCalled();
+			},
 		);
 	});
+
+	test('should send a PKCE code challenge matching the pkce cookie when csrfProtection is enabled', async () => {
+		spyJwtVerify.mockRejectedValueOnce(new Error());
+		authenticator._csrfProtection = {
+			nonceSigningSecret: 'foo-bar',
+		};
+
+		const response = (await authenticator.handle(
+			getCloudfrontRequest(),
+		)) as CloudFrontResultResponse;
+
+		const url = new URL(response.headers?.location[0].value as string);
+		const pkceCookie = response.headers?.['set-cookie']
+			.map((h) => h.value)
+			.find((c) => c.includes(`.${PKCE_COOKIE_NAME_SUFFIX}=`)) as string;
+		const pkce = pkceCookie.split(';')[0].split('=')[1];
+		expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+		expect(url.searchParams.get('code_challenge')).toBe(
+			urlSafe.stringify(createHash('sha256').update(pkce).digest('base64')),
+		);
+	});
+
+	test.each([
+		['cookiePath is not set', undefined],
+		['cookiePath is set', '/docs'],
+	])(
+		'should set the CSRF cookies as __Host- cookies at the root path when %s',
+		async (_, cookiePath) => {
+			const csrfAuthenticator = new TestAuthenticator({
+				region: 'us-east-1',
+				userPoolId: 'us-east-1_abcdef123',
+				userPoolAppId: '123456789qwertyuiop987abcd',
+				userPoolDomain: 'my-cognito-domain.auth.us-east-1.amazoncognito.com',
+				cookieDomain: 'example.com',
+				...(cookiePath && { cookiePath }),
+				csrfProtection: { nonceSigningSecret: 'foo-bar' },
+			});
+			jest
+				.spyOn(csrfAuthenticator._jwtVerifier, 'verify')
+				.mockRejectedValueOnce(new Error());
+			const request = getCloudfrontRequest();
+			request.Records[0].cf.request.uri = '/docs/guide/page';
+
+			const response = (await csrfAuthenticator.handle(
+				request,
+			)) as CloudFrontResultResponse;
+
+			const cookies =
+				response.headers?.['set-cookie'].map((h) => h.value) ?? [];
+			expect(cookies).toStrictEqual(
+				[
+					PKCE_COOKIE_NAME_SUFFIX,
+					NONCE_COOKIE_NAME_SUFFIX,
+					NONCE_HMAC_COOKIE_NAME_SUFFIX,
+				].map((suffix): unknown =>
+					expect.stringMatching(
+						new RegExp(
+							`^__Host-CognitoIdentityServiceProvider\\.123456789qwertyuiop987abcd\\.${suffix}=[^;]+; Path=/; Expires=[^;]+; Secure$`,
+						),
+					),
+				),
+			);
+		},
+	);
 
 	test('should redirect to auth domain if unauthenticated and no code', async () => {
 		spyJwtVerify.mockRejectedValueOnce(new Error());
@@ -1870,6 +2361,10 @@ describe('handleParseAuth', () => {
 			).toString('base64');
 			const request = getCloudfrontRequest();
 			request.Records[0].cf.request.querystring = `code=code&state=${state}`;
+			request.Records[0].cf.request.headers.cookie.push({
+				key: 'cookie',
+				value: `${authenticator._getCSRFCookieName(PKCE_COOKIE_NAME_SUFFIX)}=pkce-value`,
+			});
 
 			const result = await authenticator.handleParseAuth(request);
 
@@ -1885,16 +2380,163 @@ describe('handleParseAuth', () => {
 		spyGetRedirectResponse.mockReturnValueOnce({
 			response: 'toto',
 		});
-		const result: CloudFrontResultResponse =
-			await authenticator.handleParseAuth(getCloudfrontRequest());
-		expect(result).toStrictEqual({
-			status: '400',
-			// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-			body: expect.stringContaining('parseAuthPath'),
-		});
+		await expect(
+			authenticator.handleParseAuth(getCloudfrontRequest()),
+		).rejects.toThrow('parseAuthPath is not set');
 		expect(spyValidateCSRFCookies).not.toHaveBeenCalledTimes(1);
 		expect(spyGetTokensFromCode).not.toHaveBeenCalledTimes(1);
 		expect(spyGetRedirectResponse).not.toHaveBeenCalledTimes(1);
+	});
+
+	describe('with csrfProtection and real CSRF validation', () => {
+		const secret = 'foo-bar';
+
+		const buildCallback = (
+			state: string,
+			cookies: Record<string, string>,
+		): CloudFrontRequestEvent => {
+			const event = getCloudfrontRequest();
+			const { request } = event.Records[0].cf;
+			request.uri = '/parseAuth';
+			request.querystring = `code=54fe5f4e&state=${state}`;
+			request.headers.cookie = Object.entries(cookies).map(([name, value]) => ({
+				key: 'cookie',
+				value: `${authenticator._getCSRFCookieName(name as keyof CSRFTokens)}=${value}`,
+			}));
+			return event;
+		};
+
+		beforeEach(() => {
+			authenticator._csrfProtection = { nonceSigningSecret: secret };
+		});
+
+		test('should return a generic 400 on a signature mismatch', async () => {
+			const nonce = '0Tother-nonce';
+			const expectedHmac = signNonce(nonce, secret);
+			const state = urlSafe.stringify(
+				Buffer.from(JSON.stringify({ nonce, redirect_uri: '/' })).toString(
+					'base64',
+				),
+			);
+			const logged: unknown[] = [];
+			for (const level of [
+				'trace',
+				'debug',
+				'info',
+				'warn',
+				'error',
+			] as const) {
+				jest
+					.spyOn(authenticator._logger, level)
+					.mockImplementation((...args: unknown[]) => {
+						logged.push(args);
+					});
+			}
+
+			const result = await authenticator.handleParseAuth(
+				buildCallback(state, {
+					[NONCE_COOKIE_NAME_SUFFIX]: nonce,
+					[NONCE_HMAC_COOKIE_NAME_SUFFIX]: 'invalid',
+					[PKCE_COOKIE_NAME_SUFFIX]: 'any-value',
+				}),
+			);
+
+			expect(result).toStrictEqual({ status: '400', body: 'Bad Request' });
+			expect(JSON.stringify(logged)).not.toContain(expectedHmac);
+			expect(spyGetTokensFromCode).not.toHaveBeenCalled();
+		});
+
+		test('should exchange the code with the PKCE code verifier from the cookie', async () => {
+			const tokens = generateCSRFTokens('/', secret);
+			spyGetTokensFromCode.mockResolvedValueOnce(tokenData);
+			spyGetRedirectResponse.mockReturnValueOnce({ response: 'toto' });
+
+			const result = await authenticator.handleParseAuth(
+				buildCallback(tokens.state, {
+					[NONCE_COOKIE_NAME_SUFFIX]: tokens.nonce,
+					[NONCE_HMAC_COOKIE_NAME_SUFFIX]: tokens.nonceHmac,
+					[PKCE_COOKIE_NAME_SUFFIX]: tokens.pkce,
+				}),
+			);
+
+			expect(result).toStrictEqual({ response: 'toto' });
+			expect(spyGetTokensFromCode).toHaveBeenCalledWith(
+				'https://d111111abcdef8.cloudfront.net/parseAuth',
+				'54fe5f4e',
+				tokens.pkce,
+			);
+		});
+
+		test.each([
+			['state that is not base64 JSON', '%%%'],
+			['state that is JSON null', urlSafe.stringify(btoa('null'))],
+			[
+				'state without a nonce',
+				urlSafe.stringify(btoa('{"redirect_uri":"/"}')),
+			],
+			['no state', undefined],
+		])('should return a generic 400 for %s', async (_, state) => {
+			const tokens = generateCSRFTokens('/', secret);
+			const event = buildCallback(state ?? '', {
+				[NONCE_COOKIE_NAME_SUFFIX]: tokens.nonce,
+				[NONCE_HMAC_COOKIE_NAME_SUFFIX]: tokens.nonceHmac,
+				[PKCE_COOKIE_NAME_SUFFIX]: tokens.pkce,
+			});
+			if (state === undefined) {
+				event.Records[0].cf.request.querystring = 'code=54fe5f4e';
+			}
+
+			const result = await authenticator.handleParseAuth(event);
+
+			expect(result).toStrictEqual({ status: '400', body: 'Bad Request' });
+			expect(spyGetTokensFromCode).not.toHaveBeenCalled();
+		});
+
+		test('should log the error at debug level when the token exchange fails', async () => {
+			const tokens = generateCSRFTokens('/', secret);
+			const spyDebug = jest.spyOn(authenticator._logger, 'debug');
+			const error = new AxiosError(
+				'Request failed with status code 400',
+				'ERR_BAD_REQUEST',
+				undefined,
+				undefined,
+				{
+					status: 400,
+					data: { error: 'invalid_request' },
+				} as AxiosResponse,
+			);
+			spyGetTokensFromCode.mockRejectedValueOnce(error);
+
+			await authenticator.handleParseAuth(
+				buildCallback(tokens.state, {
+					[NONCE_COOKIE_NAME_SUFFIX]: tokens.nonce,
+					[NONCE_HMAC_COOKIE_NAME_SUFFIX]: tokens.nonceHmac,
+					[PKCE_COOKIE_NAME_SUFFIX]: tokens.pkce,
+				}),
+			);
+
+			expect(spyDebug).toHaveBeenCalledWith({
+				msg: 'Unable to exchange code for tokens',
+				err: error,
+			});
+		});
+
+		test('should return a generic 400 if the token exchange fails', async () => {
+			const tokens = generateCSRFTokens('/', secret);
+			spyGetTokensFromCode.mockRejectedValueOnce(
+				new Error('Request failed with status code 400'),
+			);
+
+			const result = await authenticator.handleParseAuth(
+				buildCallback(tokens.state, {
+					[NONCE_COOKIE_NAME_SUFFIX]: tokens.nonce,
+					[NONCE_HMAC_COOKIE_NAME_SUFFIX]: tokens.nonceHmac,
+					[PKCE_COOKIE_NAME_SUFFIX]: tokens.pkce,
+				}),
+			);
+
+			expect(result).toStrictEqual({ status: '400', body: 'Bad Request' });
+		});
 	});
 
 	test('should throw if code is absent', async () => {
