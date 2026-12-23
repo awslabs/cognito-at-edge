@@ -10,6 +10,7 @@
 	},
 	"devDependencies": {
 		"@aws-sdk/client-cloudfront-keyvaluestore": "^3.1135.0",
+		"@aws-sdk/client-cognito-identity-provider": "^3.1197.0",
 		"@aws-sdk/client-secrets-manager": "^3.1135.0",
 		"@aws-sdk/signature-v4a": "^3.1111.0",
 		"aws-cdk": "^2.1148.1",

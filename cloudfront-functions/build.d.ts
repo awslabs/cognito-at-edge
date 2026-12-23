@@ -5,12 +5,7 @@ import type { AuthenticatorParams } from '../dist';
  * The parameters of the Lambda@Edge Authenticator, with the same names and
  * types, plus the settings that only a CloudFront Function needs.
  */
-export interface CloudFrontFunctionParams extends Omit<
-	AuthenticatorParams,
-	'userPoolAppSecret'
-> {
-	/** Not supported: a CloudFront Function has no safe place for it. */
-	userPoolAppSecret?: undefined;
+export interface CloudFrontFunctionParams extends AuthenticatorParams {
 	/** ID of the distribution's origin for `userPoolDomain`. */
 	cognitoOriginId: string;
 	/** ID of the distribution's origin for `cognito-idp.<region>.amazonaws.com`. */

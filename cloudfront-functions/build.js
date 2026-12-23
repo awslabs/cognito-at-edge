@@ -74,21 +74,18 @@ function checkSameSite(value, name) {
 
 // Every parameter the build accepts, each with its check. The first group is
 // AuthenticatorParams (src/index.ts), same names and types; the second has no Lambda@Edge
-// counterpart. A parameter that is not listed fails the build, and so does one that a
-// CloudFront Function cannot support.
+// counterpart. A parameter that is not listed fails the build.
 const PARAMS = {
 	region: (v) => check(v, 'region', isString, 'a string'),
 	userPoolId: (v) => check(v, 'userPoolId', isString, 'a string'),
 	userPoolAppId: (v) => check(v, 'userPoolAppId', isString, 'a string'),
-	userPoolAppSecret: (v) => {
-		if (v !== undefined)
-			fail(
-				'params.userPoolAppSecret is not supported by the CloudFront Functions version: ' +
-					'a CloudFront Function has no safe place for a client secret. Use an app client ' +
-					'without a secret (PKCE is always on), or the Lambda@Edge version. ' +
-					'See cloudfront-functions/README.md',
-			);
-	},
+	userPoolAppSecret: (v) =>
+		check(
+			v,
+			'userPoolAppSecret',
+			(secret) => isString(secret) && secret,
+			'a non-empty string',
+		),
 	userPoolDomain: (v) => check(v, 'userPoolDomain', isString, 'a string'),
 	cookieExpirationDays: (v) =>
 		check(v, 'cookieExpirationDays', isDays, 'a positive number'),
@@ -250,6 +247,7 @@ function features(params, handler) {
 		log: LOG_LEVELS[params.logLevel || 'silent'] < Infinity,
 		jwks: params.jwksOriginId,
 		csrf: params.csrfProtection,
+		secret: params.userPoolAppSecret,
 		overrides: params.cookieSettingsOverrides,
 		logout: handler === 'handle' && logout,
 		logoutParam:
@@ -372,9 +370,14 @@ function buildFunction(params, handler = 'handle') {
  */
 function keyValueStoreEntries(params) {
 	validate(params);
-	return params.csrfProtection
-		? { nonceSigningSecret: params.csrfProtection.nonceSigningSecret }
-		: {};
+	return {
+		...(params.csrfProtection && {
+			nonceSigningSecret: params.csrfProtection.nonceSigningSecret,
+		}),
+		...(params.userPoolAppSecret && {
+			userPoolAppSecret: params.userPoolAppSecret,
+		}),
+	};
 }
 
 module.exports = {

@@ -16,7 +16,8 @@ import cf from 'cloudfront';
 // Cognito unreachable -> 503 on the paths that need it (fail closed).
 //
 // KeyValueStore: 'jwk.<kid>' = { "n": ..., "e": ... }, the user pool's public keys, and
-// 'nonceSigningSecret' with csrfProtection.
+// 'nonceSigningSecret' with csrfProtection, and 'userPoolAppSecret' for an app client that
+// has a secret.
 
 const C = __CONFIG__;
 const BASE = 'CognitoIdentityServiceProvider.' + C.client;
@@ -287,10 +288,19 @@ async function cognito(path, fields) {
 	fields.client_id = C.client;
 	log(20, 'Calling Cognito', { path: path, grant: fields.grant_type });
 	try {
+		// @if secret
+		const secret = await cf.kvs().get('userPoolAppSecret');
+		const basic = Buffer.from(C.client + ':' + secret).toString('base64');
+		// @end
 		const res = await cf.fetch(path, {
 			originId: C.cognitoOrigin,
 			method: 'POST',
-			headers: { 'content-type': FORM },
+			headers: {
+				'content-type': FORM,
+				// @if secret
+				authorization: 'Basic ' + basic,
+				// @end
+			},
 			body: form(fields),
 			includeBody: true,
 		});

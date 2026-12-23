@@ -1,7 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 import { existsSync, readFileSync } from 'fs';
 import { SCENARIOS } from './integration-tests/scenarios';
-import { unsupportedReason } from './integration-tests/target';
 
 const ENV_PATH = './integration-tests/test-environment.json';
 
@@ -76,16 +75,15 @@ export default defineConfig({
 	// One project per scenario and browser, running
 	// playwright/tests/<testScenario>.spec.ts. The fixtures read the scenario
 	// from `metadata`, since the project name also contains the browser.
-	projects: SCENARIOS.filter((s) => !unsupportedReason(s)).flatMap(
-		({ testScenario }) =>
-			BROWSERS.map(({ name, device }) => ({
-				name: `${testScenario}-${name}`,
-				testMatch: `**/${testScenario}.spec.ts`,
-				metadata: { scenario: testScenario },
-				use: {
-					...devices[device],
-					baseURL: getBaseURL(testScenario),
-				},
-			})),
+	projects: SCENARIOS.flatMap(({ testScenario }) =>
+		BROWSERS.map(({ name, device }) => ({
+			name: `${testScenario}-${name}`,
+			testMatch: `**/${testScenario}.spec.ts`,
+			metadata: { scenario: testScenario },
+			use: {
+				...devices[device],
+				baseURL: getBaseURL(testScenario),
+			},
+		})),
 	),
 });

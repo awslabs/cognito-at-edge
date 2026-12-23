@@ -36,24 +36,23 @@ The functions:
 
    From the npm package, use `node_modules/cognito-at-edge/cloudfront-functions/build.js`. From Node.js, for example in a CDK app: `require('cognito-at-edge/cloudfront-functions/build.js').buildFunction(settings, 'handleSignIn')`; the second argument is `'handle'` by default.
 
-   The build fails on a setting it does not know, on one that a CloudFront Function cannot support, on a value of the wrong type, and when the code is over the 10 KB function size limit.
+   The build fails on a setting it does not know, on a value of the wrong type, and when the code is over the 10 KB function size limit.
 
 2. Add two custom origins (HTTPS only) to the distribution, with the IDs from the settings: `userPoolDomain` as `cognitoOriginId`, and `cognito-idp.<region>.amazonaws.com` as `jwksOriginId`. A CloudFront Function can only call origins of its own distribution. They need no cache behavior, so viewers never reach them. Network calls are not supported on distributions with continuous deployment, on multi-tenant distributions, or on the free pricing plan.
-3. Create a KeyValueStore. Write each public key of the user pool to the key `jwk.<kid>`, with the value `{"n":"...","e":"..."}`. This is optional with `jwksOriginId`: it saves one network call per request. With `csrfProtection`, also write the secret, which the build keeps out of the code: `node cloudfront-functions/build.js settings.json --kvs` (or `keyValueStoreEntries(settings)`) prints the entries. [`test-stack/lambda/seed-kvs.mjs`](test-stack/lambda/seed-kvs.mjs) writes both from a custom resource, with the secret in AWS Secrets Manager.
+3. Create a KeyValueStore. Write each public key of the user pool to the key `jwk.<kid>`, with the value `{"n":"...","e":"..."}`. This is optional with `jwksOriginId`: it saves one network call per request. With `csrfProtection` or `userPoolAppSecret`, also write the secrets, which the build keeps out of the code: `node cloudfront-functions/build.js settings.json --kvs` (or `keyValueStoreEntries(settings)`) prints the entries. [`test-stack/lambda/seed-kvs.mjs`](test-stack/lambda/seed-kvs.mjs) writes them from a custom resource, without a secret in the template.
 4. Create the CloudFront Functions with runtime `cloudfront-js-2.0`, associate the KeyValueStore with each, and attach them to your cache behaviors as viewer-request functions. For the authentication gateway setup, put each separate handler on its own behavior and `handle` on the behaviors to protect.
-5. In the app client, allow the authorization code grant, and add `https://<your domain><parseAuthPath>` (or `https://<your domain>` without `parseAuthPath`) as a callback URL. The app client must not have a client secret.
+5. In the app client, allow the authorization code grant, and add `https://<your domain><parseAuthPath>` (or `https://<your domain>` without `parseAuthPath`) as a callback URL.
 
 ### Settings
 
 The parameters of the [`Authenticator`](../README.md#authenticatorparams), with the same names and types. These are specific to the CloudFront Functions version:
 
-| Setting             | Default    | Description                                                                                                                                                  |
-| ------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `cognitoOriginId`   | (required) | ID of the distribution origin that points at `userPoolDomain`                                                                                                |
-| `jwksOriginId`      | (none)     | ID of the distribution origin that points at `cognito-idp.<region>.amazonaws.com`. Without it a key missing from KVS is not fetched and the token is refused |
-| `tokenUse`          | `id`       | Token to verify: `id`, as the Lambda@Edge version does, or `access`                                                                                          |
-| `cognitoLogout`     | `false`    | Also end the hosted UI session on logout: redirect through `https://<userPoolDomain>/logout`, with `logoutRedirectUri` as `logout_uri`                       |
-| `userPoolAppSecret` |            | Fails the build: see [Client secrets](#client-secrets)                                                                                                       |
+| Setting           | Default    | Description                                                                                                                                                  |
+| ----------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `cognitoOriginId` | (required) | ID of the distribution origin that points at `userPoolDomain`                                                                                                |
+| `jwksOriginId`    | (none)     | ID of the distribution origin that points at `cognito-idp.<region>.amazonaws.com`. Without it a key missing from KVS is not fetched and the token is refused |
+| `tokenUse`        | `id`       | Token to verify: `id`, as the Lambda@Edge version does, or `access`                                                                                          |
+| `cognitoLogout`   | `false`    | Also end the hosted UI session on logout: redirect through `https://<userPoolDomain>/logout`, with `logoutRedirectUri` as `logout_uri`                       |
 
 ### Function size
 
@@ -67,6 +66,7 @@ The limit is 10,240 bytes and cannot be raised. The build only includes what the
 | + `logLevel: 'error'`                   | 8,886    | 5,762          | 7,775             | 7,213                | 6,057           |
 | + `logLevel: 'debug'` instead           | 9,561    | 6,192          | 8,244             | 7,621                | 6,437           |
 | + `cognitoLogout`                       | 9,696    | 6,192          | 8,244             | 7,621                | 6,572           |
+| + `userPoolAppSecret`                   | 9,842    | 6,192          | 8,390             | 7,767                | 6,718           |
 
 Long setting values add their own length.
 
@@ -88,11 +88,15 @@ If Cognito cannot be reached (DNS or TLS failure, the fixed 1 second timeout, or
 
 ## Differences from the Lambda@Edge version
 
-### Client secrets
+### Secrets are in the KeyValueStore
 
-`userPoolAppSecret` is not supported, on purpose. A Lambda@Edge function can read the secret from AWS Secrets Manager at run time. A CloudFront Function cannot: that takes a call of its own, and the one call is needed for the token endpoint. What is left is the function's code, a custom header on the origin, or the KeyValueStore. All three can be read with the AWS managed `ReadOnlyAccess` and `CloudFrontReadOnlyAccess` policies, which do not include `secretsmanager:GetSecretValue`. Use an app client without a secret: PKCE, which is always on, protects the code exchange. If you must use a client secret, use the Lambda@Edge version.
+`userPoolAppSecret` and the `nonceSigningSecret` of `csrfProtection` work as in the Lambda@Edge version, but the build never puts them in the function's code. Write them to the KeyValueStore, which encrypts them at rest (step 3 of [Usage](#usage)). The function sends the client secret only to `cognitoOriginId`, and never logs it. If a secret is missing from the store, the requests that need it get a `503`.
 
-The `nonceSigningSecret` of `csrfProtection` is in the KeyValueStore, so the same people can read it. The stakes are lower: it is not a credential for any service, and someone who has it can only forge the signature of a nonce. To use that they would still have to set `__Host-` cookies in the victim's browser, which other subdomains cannot do. If read-only users of your account must not see it, limit `cloudfront-keyvaluestore:GetKey` and `ListKeys` on the store.
+**Who can read them:** anyone with `cloudfront-keyvaluestore:GetKey` on the store. The AWS managed `ReadOnlyAccess` and `CloudFrontReadOnlyAccess` policies allow it. They do not allow reading a secret from AWS Secrets Manager, which a Lambda@Edge function can do at run time and a CloudFront Function cannot: that would take the one network call it needs for the token endpoint. So:
+
+- Prefer an app client without a secret. PKCE, which is always on, protects the code exchange.
+- If you need the client secret, deny `cloudfront-keyvaluestore:GetKey` and `ListKeys` on the store to everyone who must not see it. If you cannot, use the Lambda@Edge version.
+- To rotate a secret, update the store. The functions do not need a new build.
 
 ### Behavior
 
@@ -102,6 +106,7 @@ The `nonceSigningSecret` of `csrfProtection` is in the KeyValueStore, so the sam
 - **With `parseAuthPath`, only that path takes a code.** Without it, any path takes `?code=&state=` from a signed-out user, as in the Lambda@Edge version.
 - **`cookiePath` is `/` by default.** The Lambda@Edge version leaves `Path` out, so the browser uses the directory of the request.
 - **An unreachable Cognito is a `503`**, not a redirect to the hosted UI or a `400`. Each call has a fixed 1 second timeout.
+- **Cognito's response is limited to 10 KB.** This is a CloudFront Functions quota on network calls and cannot be raised. The token endpoint returns the ID, access and refresh tokens together, so a user with very large tokens (many groups or custom claims) cannot sign in or refresh: the call fails with a `503`.
 - **The JWKS cache does not fill itself.** `aws-jwt-verify` keeps the keys in memory. A CloudFront Function cannot write to KVS, so a fetched key is used for that request only. Write the new keys to the store after Cognito rotates them to get back to zero calls. A token with an unknown `kid`, including a forged one, costs one JWKS fetch per request.
 - **Logs go to CloudWatch Logs in us-east-1**, in `/aws/cloudfront/function/<name>`. `logLevel` has the same values and default, and the entries have pino's shape (`level`, `time`, `msg`), but not the same messages. Debug entries hold names and paths, not the request event. Tokens, codes, PKCE verifiers and cookie values are never logged. The build leaves out the entries below `logLevel`, so changing it takes a new build.
 

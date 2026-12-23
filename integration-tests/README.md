@@ -41,7 +41,7 @@ npm run test:integration:cff:teardown
 npm run destroy:test:cff
 ```
 
-- **client-secret** does not run on this target: a CloudFront Function has no safe place for an app client secret, and the build refuses one (`unsupportedReason()` in `target.ts`).
+- For **client-secret** and **csrf-protection**, a custom resource writes the secret to the function's KeyValueStore. It is not in the template or in the function's code.
 - The tests that show a known bug of the Lambda@Edge library call `knownLambdaEdgeBug()`. They are expected to fail on Lambda@Edge, and must pass on CloudFront Functions.
 - A test environment file holds one target at a time: run the setup again when you switch.
 

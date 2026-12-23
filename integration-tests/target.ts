@@ -7,8 +7,6 @@
  * Imported by the scripts (node --experimental-strip-types), the CDK app and
  * Playwright, so keep it free of runtime imports.
  */
-import type { TestScenarioProps } from './cdk/lib/TestScenarioStack';
-
 export type Target = 'lambda-edge' | 'cloudfront-functions';
 
 export const LAMBDA_EDGE_PREFIX = 'CognitoAtEdgeTest-';
@@ -37,14 +35,4 @@ export function targetStackName(
 	return target === 'lambda-edge'
 		? stackName
 		: stackName.replace(LAMBDA_EDGE_PREFIX, CLOUDFRONT_FUNCTIONS_PREFIX);
-}
-
-/** Why a scenario cannot run on the target, or undefined if it can. */
-export function unsupportedReason(
-	scenario: Pick<TestScenarioProps, 'generateAppClientSecret'>,
-	target: Target = TARGET,
-): string | undefined {
-	return target === 'cloudfront-functions' && scenario.generateAppClientSecret
-		? 'app client secrets are not supported: a CloudFront Function has no safe place for one (see cloudfront-functions/README.md)'
-		: undefined;
 }

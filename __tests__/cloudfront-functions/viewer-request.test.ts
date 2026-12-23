@@ -323,6 +323,7 @@ function attributesOf(result: CffResult, name: string) {
 describe('cloudfront functions build', () => {
 	const EVERYTHING: Settings = {
 		...JWKS_SETTINGS,
+		userPoolAppSecret: 'client-secret',
 		...CSRF_SETTINGS,
 		logLevel: 'trace',
 		cognitoLogout: true,
@@ -381,7 +382,7 @@ describe('cloudfront functions build', () => {
 	};
 
 	test.each(Object.entries(PARAMS).filter(([name]) => !(name in MINIMAL)))(
-		'the Authenticator parameter %s changes the function or fails the build',
+		'the Authenticator parameter %s changes the function',
 		(name, value) => {
 			const build = () => buildFunction({ ...MINIMAL, [name]: value });
 			let outcome: string;
@@ -391,11 +392,7 @@ describe('cloudfront functions build', () => {
 				outcome = (error as Error).message;
 			}
 
-			expect(outcome).toMatch(
-				name === 'userPoolAppSecret'
-					? /^params\.userPoolAppSecret is not supported/
-					: /^applied$/,
-			);
+			expect(outcome).toBe('applied');
 		},
 	);
 
@@ -910,6 +907,78 @@ describe('cloudfront functions csrfProtection', () => {
 		delete rt.kvs.nonceSigningSecret;
 
 		expect(asResponse(await rt.handle(request('/'))).statusCode).toBe(503);
+	});
+});
+
+describe('cloudfront functions app client secret', () => {
+	const APP_SECRET = 'app-client-secret-of-the-tests';
+	const WITH_SECRET = { ...SETTINGS, userPoolAppSecret: APP_SECRET };
+	const BASIC = Buffer.from(`${CLIENT_ID}:${APP_SECRET}`).toString('base64');
+
+	test('is kept out of the code of every handler, for the KeyValueStore', () => {
+		const leaks = HANDLERS.filter((handler) =>
+			[APP_SECRET, BASIC].some((s) =>
+				buildFunction(WITH_SECRET, handler).includes(s),
+			),
+		);
+
+		expect(leaks).toStrictEqual([]);
+		expect(keyValueStoreEntries(WITH_SECRET)).toStrictEqual({
+			userPoolAppSecret: APP_SECRET,
+		});
+	});
+
+	const { cookies, query } = attempt();
+
+	test.each([
+		['the code exchange', '/parseauth', cookies, query, '/oauth2/token'],
+		[
+			'the refresh',
+			'/page',
+			userCookies({ refresh: 'r' }),
+			{},
+			'/oauth2/token',
+		],
+		[
+			'the logout',
+			'/logout',
+			userCookies({ refresh: 'r' }),
+			{},
+			'/oauth2/revoke',
+		],
+	])(
+		'authenticates %s, in the header only, and is not logged',
+		async (_name, uri, sent, params, path) => {
+			const rt = runtime({ ...WITH_SECRET, logLevel: 'trace' });
+			rt.answer(() => ({ status: 200, body: issued() }));
+			const result = await rt.handle(request(uri, sent, params));
+
+			expect(rt.calls[0].path).toBe(path);
+			expect(rt.calls[0].options.headers.authorization).toBe(`Basic ${BASIC}`);
+			expect(
+				JSON.stringify([rt.calls[0].options.body, result, rt.logs]),
+			).not.toMatch(new RegExp(`${APP_SECRET}|${BASIC}`));
+		},
+	);
+
+	test('is never sent to the JWKS origin', async () => {
+		const rt = runtime({ ...WITH_SECRET, jwksOriginId: 'cognito-idp' });
+		rt.answer(() => ({ status: 200, body: { keys: [] } }));
+		await rt.handle(
+			request('/', userCookies({ id: idToken({}, { kid: 'other' }) })),
+		);
+
+		expect(rt.calls[0].path).toBe(JWKS_PATH);
+		expect(rt.calls[0].options.headers).toBeUndefined();
+	});
+
+	test('fails closed, with no call, when the KeyValueStore does not have it', async () => {
+		const rt = runtime(WITH_SECRET);
+		delete rt.kvs.userPoolAppSecret;
+		const result = await rt.handle(request('/', userCookies({ refresh: 'r' })));
+
+		expect(asResponse(result).statusCode).toBe(503);
+		expect(rt.calls).toHaveLength(0);
 	});
 });
 

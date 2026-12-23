@@ -89,7 +89,7 @@ export class CloudFrontFunctionsScenarioStack extends cdk.Stack {
 		// The function's code holds the client ID, so the client comes before the
 		// distribution. ClientUrls below sets its URLs once the domain is known.
 		const client = userPool.addClient('UserPoolAppClient', {
-			generateSecret: false,
+			generateSecret: config.generateAppClientSecret,
 			oAuth: {
 				callbackUrls: ['https://localhost'],
 				logoutUrls: ['https://localhost/'],
@@ -136,6 +136,14 @@ export class CloudFrontFunctionsScenarioStack extends cdk.Stack {
 			}),
 		);
 		nonceSigningSecret?.grantRead(seedKvs);
+		if (config.generateAppClientSecret) {
+			seedKvs.addToRolePolicy(
+				new PolicyStatement({
+					actions: ['cognito-idp:DescribeUserPoolClient'],
+					resources: [userPool.userPoolArn],
+				}),
+			);
+		}
 		const seeded = new cdk.CustomResource(this, 'SeedKvs', {
 			serviceToken: new Provider(this, 'SeedKvsProvider', {
 				onEventHandler: seedKvs,
@@ -144,6 +152,11 @@ export class CloudFrontFunctionsScenarioStack extends cdk.Stack {
 				KvsARN: keyValueStore.keyValueStoreArn,
 				JwksUrl: `https://cognito-idp.${this.region}.amazonaws.com/${userPool.userPoolId}/.well-known/jwks.json`,
 				NonceSecretArn: nonceSigningSecret?.secretArn,
+				// SeedKvs reads the app client secret from Cognito
+				...(config.generateAppClientSecret && {
+					SecretUserPoolId: userPool.userPoolId,
+					SecretClientId: client.userPoolClientId,
+				}),
 			},
 		});
 
@@ -155,7 +168,10 @@ export class CloudFrontFunctionsScenarioStack extends cdk.Stack {
 			userPoolDomain: userPoolDomainName,
 			cognitoOriginId: COGNITO_ORIGIN_ID,
 			jwksOriginId: JWKS_ORIGIN_ID,
-			// The build never puts the secret in the code; SeedKvs writes the real one.
+			// The build never puts a secret in the code; SeedKvs writes the real ones.
+			userPoolAppSecret: config.generateAppClientSecret
+				? 'written by SeedKvs'
+				: undefined,
 			csrfProtection: nonceSigningSecret && {
 				nonceSigningSecret: 'written by SeedKvs',
 			},

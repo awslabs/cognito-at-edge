@@ -7,7 +7,7 @@ import {
 	DescribeStacksCommand,
 } from '@aws-sdk/client-cloudformation';
 import { SCENARIOS as TEST_SCENARIOS } from '../../scenarios.ts';
-import { TARGET, targetStackName, unsupportedReason } from '../../target.ts';
+import { TARGET, targetStackName } from '../../target.ts';
 
 const cfn = new CloudFormationClient({ region: 'us-east-1' });
 
@@ -18,11 +18,7 @@ export interface ScenarioDefinition {
 	separateHandlerPaths: string[];
 }
 
-export const SCENARIOS: ScenarioDefinition[] = TEST_SCENARIOS.filter((s) => {
-	const reason = unsupportedReason(s);
-	if (reason) console.log(`Not run on ${TARGET}: ${s.testScenario}, ${reason}`);
-	return !reason;
-}).map((s) => ({
+export const SCENARIOS: ScenarioDefinition[] = TEST_SCENARIOS.map((s) => ({
 	name: s.testScenario,
 	stackName: targetStackName(s.stackName),
 	separateHandlerPaths: Object.keys(s.separateHandlers ?? {}),

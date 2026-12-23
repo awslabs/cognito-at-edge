@@ -50,7 +50,7 @@ For an explanation of the interactions between CloudFront, Cognito and Lambda@Ed
 
 ### Using CloudFront Functions instead of Lambda@Edge
 
-If you prefer not to run a Lambda@Edge function, [`cloudfront-functions/`](./cloudfront-functions/) generates CloudFront Functions from the same parameters as the `Authenticator` class, one per handler. They read and write the same cookies, and run the same integration test scenarios. App client secrets are not supported. See [its README](./cloudfront-functions/README.md) for the setup and the differences.
+If you prefer not to run a Lambda@Edge function, [`cloudfront-functions/`](./cloudfront-functions/) generates CloudFront Functions from the same parameters as the `Authenticator` class, one per handler. They read and write the same cookies, and run the same integration test scenarios. Secrets go to a CloudFront KeyValueStore: read who can see them there before you use an app client secret. See [its README](./cloudfront-functions/README.md) for the setup and the differences.
 
 ## Reference - Authenticator Class
 
