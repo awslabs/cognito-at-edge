@@ -10,7 +10,7 @@
  * for a code issued with a code challenge, and that a deep link survives
  * login.
  *
- * Known bugs, marked test.fail() below:
+ * Known bugs of the Lambda@Edge library, marked knownLambdaEdgeBug() below:
  *
  * - State bug: with CSRF on, `state` carries the OAuth callback URL instead
  *   of the page the user asked for (generateCSRFTokens(redirectURI, ...) in
@@ -24,6 +24,7 @@ import { createHash, randomBytes } from 'crypto';
 import { APIResponse, BrowserContext } from '@playwright/test';
 import { test, expect } from '../fixtures';
 import { getAuthCookies, getLiveCookies } from '../utils/cookie-helpers';
+import { knownLambdaEdgeBug } from '../utils/known-bugs';
 import { describeSessionTests } from './session-tests';
 import {
 	decodeCsrfState,
@@ -213,7 +214,7 @@ test.describe('CSRF Protection', () => {
 		// State bug: the callback redirects to `/https://<domain>`.
 		// https://github.com/awslabs/cognito-at-edge/issues/120. Remove this line
 		// once it is fixed.
-		test.fail();
+		knownLambdaEdgeBug('#120');
 		expect(response.headers().location).toBe(
 			`${infrastructure.distributionUrl}/`,
 		);
@@ -245,7 +246,7 @@ test.describe('CSRF Protection', () => {
 		// State bug, not #162: the state holds no path or query string at all.
 		// https://github.com/awslabs/cognito-at-edge/issues/108. Remove this line
 		// once it is fixed.
-		test.fail();
+		knownLambdaEdgeBug('#108');
 		expect(response.headers().location).toBe(
 			`${infrastructure.distributionUrl}/index.html?x=1&y=two`,
 		);

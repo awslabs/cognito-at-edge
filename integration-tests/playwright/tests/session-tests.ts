@@ -7,6 +7,7 @@
 import { test, expect } from '../fixtures';
 import { SCENARIOS } from '../../scenarios';
 import { getAuthCookies } from '../utils/cookie-helpers';
+import { knownLambdaEdgeBug } from '../utils/known-bugs';
 import {
 	corruptIdToken,
 	expectRedirectToCognito,
@@ -92,7 +93,7 @@ export function describeSessionTests(): void {
 			// instead of the requested path, so login ends on
 			// `/https://<domain>`. https://github.com/awslabs/cognito-at-edge/issues/108.
 			// Remove this line once that issue is fixed.
-			test.fail(!!scenario?.csrfProtection);
+			knownLambdaEdgeBug('#108', !!scenario?.csrfProtection);
 
 			await loginAt(page, infrastructure, testUser, '/index.html?x=1&y=two');
 

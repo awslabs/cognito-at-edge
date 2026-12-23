@@ -1,5 +1,6 @@
 /**
- * Deletes all test users from Cognito User Pools whose names start with CognitoAtEdgeTest-.
+ * Deletes all test users from the target's Cognito User Pools, whose names start
+ * with CognitoAtEdgeTest- (Lambda@Edge) or CognitoAtEdgeCffTest- (CloudFront Functions).
  * Uses name-based discovery so it works even if output files are missing.
  *
  * Exits non-zero if any pool could not be fully cleaned, so CI fails visibly
@@ -14,6 +15,7 @@ import {
 	paginateListUserPools,
 	paginateListUsers,
 } from '@aws-sdk/client-cognito-identity-provider';
+import { TARGET_PREFIX } from '../target.ts';
 
 const region = 'us-east-1';
 const cognito = new CognitoIdentityProviderClient({ region });
@@ -27,14 +29,14 @@ async function deleteAllTestUsers() {
 		{ MaxResults: 60 },
 	)) {
 		for (const pool of page.UserPools ?? []) {
-			if (pool.Id && pool.Name?.startsWith('CognitoAtEdgeTest-')) {
+			if (pool.Id && pool.Name?.startsWith(TARGET_PREFIX)) {
 				testPools.push({ id: pool.Id, name: pool.Name });
 			}
 		}
 	}
 
 	if (testPools.length === 0) {
-		console.log('No CognitoAtEdgeTest pools found');
+		console.log(`No ${TARGET_PREFIX}* pools found`);
 		return;
 	}
 
