@@ -6,14 +6,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig([
-	globalIgnores([
-		'cdk.out/',
-		'cloudfront-functions/test-stack/cdk.out/',
-		'dist/',
-		'coverage/',
-		'node_modules/',
-		'cloudfront-functions/test-stack/node_modules/',
-	]),
+	globalIgnores(['cdk.out/', 'dist/', 'coverage/', 'node_modules/']),
 	js.configs.recommended,
 	{
 		files: ['**/*.{js,mjs,cjs,ts,mts,cts}'],
@@ -118,6 +111,20 @@ export default defineConfig([
 						},
 					],
 				},
+			],
+		},
+	},
+	{
+		// cloudfront-js-2.0 publishes a function with this syntax, or part of it,
+		// but every request is then a 503.
+		files: ['cloudfront-functions/viewer-request.js'],
+		rules: {
+			'no-restricted-syntax': [
+				'error',
+				'ForOfStatement',
+				'ChainExpression',
+				'SpreadElement',
+				'CallExpression > AwaitExpression.arguments',
 			],
 		},
 	},

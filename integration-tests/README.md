@@ -31,7 +31,7 @@ Planned:
 
 ### CloudFront Functions Target
 
-The same scenarios and spec files also run against the [CloudFront Functions build](../cloudfront-functions/README.md), on their own stacks (`CognitoAtEdgeCffTest-*`). `INTEGRATION_TARGET=cloudfront-functions` selects them; `target.ts` is the only place that knows about the two targets.
+The same scenarios and spec files also run against the [CloudFront Functions build](../cloudfront-functions/README.md), on their own stacks (`CognitoAtEdgeCffTest-*`). `INTEGRATION_TARGET=cloudfront-functions` selects them, and these scripts set it (see `target.ts`). `network-calls.ts` has the tests that only make sense there: Cognito unreachable, and a key missing from the KeyValueStore.
 
 ```bash
 npm run deploy:test:cff

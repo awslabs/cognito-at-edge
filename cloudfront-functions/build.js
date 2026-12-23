@@ -33,142 +33,66 @@ const LOG_LEVELS = {
 	silent: Infinity,
 };
 
-const TOKEN_COOKIES = ['idToken', 'accessToken', 'refreshToken'];
-const SAME_SITE_VALUES = ['Strict', 'Lax', 'None'];
-
-const isObject = (value) =>
-	typeof value === 'object' && value !== null && !Array.isArray(value);
+// A setting is a [check, description] pair, or an object of settings.
 const isString = (value) => typeof value === 'string';
-const isBoolean = (value) => typeof value === 'boolean';
-const isDays = (value) => typeof value === 'number' && value > 0;
 // Values that end up in a Set-Cookie header
 const isCookieAttribute = (value) =>
 	isString(value) && /^[!-:<-~]*$/.test(value);
-const isPath = (value) => isCookieAttribute(value) && value.startsWith('/');
+const oneOf = (...values) => [(v) => values.includes(v), values.join(' || ')];
+const STRING = [isString, 'a string'];
+const NON_EMPTY = [(v) => isString(v) && v !== '', 'a non-empty string'];
+const BOOLEAN = [(v) => typeof v === 'boolean', 'a boolean'];
+const DAYS = [(v) => typeof v === 'number' && v > 0, 'a positive number'];
+const COOKIE_PATH = [
+	(v) => isCookieAttribute(v) && v.startsWith('/'),
+	'a path starting with "/"',
+];
+const SAME_SITE = oneOf('Strict', 'Lax', 'None');
+const COOKIE = {
+	expirationDays: DAYS,
+	path: COOKIE_PATH,
+	httpOnly: BOOLEAN,
+	sameSite: SAME_SITE,
+};
 
-function fail(message) {
-	throw new Error(message);
-}
-
-function check(value, name, accepts, expected) {
-	if (value !== undefined && !accepts(value))
-		fail(`Expected params.${name} to be ${expected}`);
-}
-
-function checkKeys(value, name, known) {
-	check(value, name, isObject, 'an object');
-	Object.keys(value || {}).forEach((key) => {
-		if (!known.includes(key))
-			fail(`params.${name}.${key} is not a setting of cognito-at-edge`);
-	});
-}
-
-function checkSameSite(value, name) {
-	check(
-		value,
-		name,
-		(v) => SAME_SITE_VALUES.includes(v),
-		'a Strict || Lax || None',
-	);
-}
-
-// Every parameter the build accepts, each with its check. The first group is
-// AuthenticatorParams (src/index.ts), same names and types; the second has no Lambda@Edge
-// counterpart. A parameter that is not listed fails the build.
+// Every parameter the build accepts. The first group is AuthenticatorParams (src/index.ts),
+// same names and types; the second has no Lambda@Edge counterpart. A parameter that is not
+// listed fails the build.
 const PARAMS = {
-	region: (v) => check(v, 'region', isString, 'a string'),
-	userPoolId: (v) => check(v, 'userPoolId', isString, 'a string'),
-	userPoolAppId: (v) => check(v, 'userPoolAppId', isString, 'a string'),
-	userPoolAppSecret: (v) =>
-		check(
-			v,
-			'userPoolAppSecret',
-			(secret) => isString(secret) && secret,
-			'a non-empty string',
-		),
-	userPoolDomain: (v) => check(v, 'userPoolDomain', isString, 'a string'),
-	cookieExpirationDays: (v) =>
-		check(v, 'cookieExpirationDays', isDays, 'a positive number'),
-	disableCookieDomain: (v) =>
-		check(v, 'disableCookieDomain', isBoolean, 'boolean'),
-	httpOnly: (v) => check(v, 'httpOnly', isBoolean, 'a boolean'),
-	sameSite: (v) => checkSameSite(v, 'sameSite'),
-	logLevel: (v) =>
-		check(
-			v,
-			'logLevel',
-			(level) => Object.keys(LOG_LEVELS).includes(level),
-			Object.keys(LOG_LEVELS).join(' || '),
-		),
-	cookiePath: (v) => check(v, 'cookiePath', isPath, 'a path starting with "/"'),
-	cookieDomain: (v) =>
-		check(
-			v,
-			'cookieDomain',
-			isCookieAttribute,
-			'a string without spaces or ";"',
-		),
-	cookieSettingsOverrides: (v) => {
-		checkKeys(v, 'cookieSettingsOverrides', TOKEN_COOKIES);
-		Object.entries(v || {}).forEach(([type, settings]) => {
-			const name = `cookieSettingsOverrides.${type}`;
-			checkKeys(settings, name, [
-				'expirationDays',
-				'path',
-				'httpOnly',
-				'sameSite',
-			]);
-			const {
-				expirationDays,
-				path: cookiePath,
-				httpOnly,
-				sameSite,
-			} = settings || {};
-			check(
-				expirationDays,
-				`${name}.expirationDays`,
-				isDays,
-				'a positive number',
-			);
-			check(cookiePath, `${name}.path`, isPath, 'a path starting with "/"');
-			check(httpOnly, `${name}.httpOnly`, isBoolean, 'a boolean');
-			checkSameSite(sameSite, `${name}.sameSite`);
-		});
+	region: NON_EMPTY,
+	userPoolId: NON_EMPTY,
+	userPoolAppId: NON_EMPTY,
+	userPoolAppSecret: NON_EMPTY,
+	userPoolDomain: [
+		(v) => NON_EMPTY[0](v) && !v.includes('/'),
+		'a host name, without "https://"',
+	],
+	cookieExpirationDays: DAYS,
+	disableCookieDomain: BOOLEAN,
+	httpOnly: BOOLEAN,
+	sameSite: SAME_SITE,
+	logLevel: oneOf(...Object.keys(LOG_LEVELS)),
+	cookiePath: COOKIE_PATH,
+	cookieDomain: [isCookieAttribute, 'a string without spaces or ";"'],
+	cookieSettingsOverrides: {
+		idToken: COOKIE,
+		accessToken: COOKIE,
+		refreshToken: COOKIE,
 	},
-	logoutConfiguration: (v) => {
-		checkKeys(v, 'logoutConfiguration', ['logoutUri', 'logoutRedirectUri']);
-		if (!v) return;
-		if (!isString(v.logoutUri) || !/^\/\w+/.test(v.logoutUri))
-			fail(
-				'Expected params.logoutConfiguration.logoutUri to be a valid non-empty string starting with "/"',
-			);
-		check(
-			v.logoutRedirectUri,
-			'logoutConfiguration.logoutRedirectUri',
-			isString,
-			'a string',
-		);
+	logoutConfiguration: {
+		logoutUri: [
+			(v) => isString(v) && /^\/\w+/.test(v),
+			'a valid non-empty string starting with "/"',
+		],
+		logoutRedirectUri: STRING,
 	},
-	parseAuthPath: (v) => check(v, 'parseAuthPath', isString, 'a string'),
-	csrfProtection: (v) => {
-		checkKeys(v, 'csrfProtection', ['nonceSigningSecret']);
-		if (v && (!isString(v.nonceSigningSecret) || !v.nonceSigningSecret))
-			fail(
-				'Expected params.csrfProtection.nonceSigningSecret to be a non-empty string',
-			);
-	},
+	parseAuthPath: STRING,
+	csrfProtection: { nonceSigningSecret: NON_EMPTY },
 
 	// CloudFront Functions only
-	cognitoOriginId: (v) => check(v, 'cognitoOriginId', isString, 'a string'),
-	jwksOriginId: (v) => check(v, 'jwksOriginId', isString, 'a string'),
-	tokenUse: (v) =>
-		check(
-			v,
-			'tokenUse',
-			(use) => ['id', 'access'].includes(use),
-			'id || access',
-		),
-	cognitoLogout: (v) => check(v, 'cognitoLogout', isBoolean, 'a boolean'),
+	cognitoOriginId: NON_EMPTY,
+	jwksOriginId: NON_EMPTY,
+	tokenUse: oneOf('id', 'access'),
 };
 const REQUIRED = [
 	'region',
@@ -176,17 +100,29 @@ const REQUIRED = [
 	'userPoolAppId',
 	'userPoolDomain',
 	'cognitoOriginId',
+	'jwksOriginId',
+	'logoutConfiguration.logoutUri',
+	'csrfProtection.nonceSigningSecret',
 ];
 
-function validate(params) {
-	if (!isObject(params)) fail('Expected params to be an object');
-	Object.keys(params).forEach((name) => {
-		if (!Object.keys(PARAMS).includes(name))
-			fail(`params.${name} is not a setting of cognito-at-edge`);
-		PARAMS[name](params[name]);
-	});
-	REQUIRED.forEach((name) => {
-		if (!params[name]) fail(`Expected params.${name} to be a string`);
+function fail(message) {
+	throw new Error(message);
+}
+
+/** Checks a value against its settings in PARAMS, unknown and missing names included. */
+function check(value, rule, name) {
+	if (Array.isArray(rule)) {
+		if (!rule[0](value)) fail(`Expected ${name} to be ${rule[1]}`);
+		return;
+	}
+	if (typeof value !== 'object' || value === null || Array.isArray(value))
+		fail(`Expected ${name} to be an object`);
+	Object.keys({ ...rule, ...value }).forEach((key) => {
+		const full = `${name}.${key}`;
+		if (!Object.hasOwn(rule, key))
+			fail(`${full} is not a setting of cognito-at-edge`);
+		if (value[key] !== undefined || REQUIRED.includes(full.slice(7)))
+			check(value[key], rule[key], full);
 	});
 }
 
@@ -233,7 +169,7 @@ function functionConfig(params) {
 		logoutUri: logout.logoutUri,
 		logoutRedirect: logout.logoutRedirectUri,
 		cookie: toPair(cookie),
-		overrides: overrides.length ? Object.fromEntries(overrides) : undefined,
+		overrides: Object.fromEntries(overrides),
 		// null: the host of the request, as in the Lambda@Edge version
 		domain: params.disableCookieDomain ? '' : params.cookieDomain || null,
 	};
@@ -245,15 +181,9 @@ function features(params, handler) {
 	return Object.entries({
 		[handler]: true,
 		log: LOG_LEVELS[params.logLevel || 'silent'] < Infinity,
-		jwks: params.jwksOriginId,
 		csrf: params.csrfProtection,
 		secret: params.userPoolAppSecret,
-		overrides: params.cookieSettingsOverrides,
 		logout: handler === 'handle' && logout,
-		logoutParam:
-			(handler === 'handleSignOut' || (handler === 'handle' && logout)) &&
-			!(logout && logout.logoutRedirectUri),
-		cognitoLogout: params.cognitoLogout,
 	})
 		.filter(([, on]) => on)
 		.map(([name]) => name);
@@ -265,59 +195,24 @@ function selectSections(lines, on) {
 	const out = lines.filter((line) => {
 		const start = /^\s*\/\/ @if (.+)$/.exec(line);
 		if (start) stack.push(start[1].split(' ').some((n) => on.includes(n)));
-		else if (/^\s*\/\/ @end$/.test(line)) stack.pop();
-		else return stack.every(Boolean);
+		else if (!/^\s*\/\/ @end$/.test(line)) return stack.every(Boolean);
+		else if (!stack.length) fail('The function template has an extra "@end"');
+		else stack.pop();
 		return false;
 	});
 	if (stack.length) fail('The function template has an "@if" without "@end"');
 	return out;
 }
 
-/**
- * Removes the log() statements below logLevel, a whole statement at a time: from the line
- * that starts with "log(" to the one that closes it at the same indentation.
- */
-function selectLogs(lines, minLevel) {
-	const out = [];
-	let end = null;
-	lines.forEach((line) => {
-		if (end !== null) {
-			if (line === end) end = null;
-			return;
-		}
-		const call = /^(\s*(?:else )?)log\((\d+),/.exec(line);
-		if (!call || Number(call[2]) >= minLevel) out.push(line);
-		else {
-			if (!line.endsWith(');')) end = /^\s*/.exec(line)[0] + '});';
-			// "if (ok) log(...); else log(...);" keeps valid syntax without its bodies
-			if (/^\s*(if|else)\b.*\)?$/.test(out[out.length - 1] || ''))
-				out.push(';');
-		}
-	});
-	return out;
-}
+// A whole log() statement, up to the ");" that ends a line.
+const LOG = /\blog\(\s*(\d+),[^]*?\);$/gm;
 
-// Syntax that cloudfront-js-2.0 accepts when the function is published but rejects at run time
-// (every request is then a 503), or rejects at publish time.
-const UNSUPPORTED_SYNTAX = [
-	{ name: 'for...of', pattern: /\bfor\s*\([^)]*\sof\s/ },
-	{ name: 'optional chaining (?.)', pattern: /\?\.[A-Za-z_$[(]/ },
-	{ name: 'spread (...)', pattern: /\.\.\.[A-Za-z_$[{(]/ },
-	{ name: 'await inside call arguments', pattern: /[(,]\s*await\s/ },
-];
-
-function assertSupported(code) {
-	UNSUPPORTED_SYNTAX.forEach(({ name, pattern }) => {
-		if (pattern.test(code))
-			fail(`Function code uses ${name}, which cloudfront-js-2.0 rejects`);
-	});
-}
-
-// A string or a regular expression, kept as it is, or whitespace around punctuation. The
+// A string or a regular expression, kept as it is, or a trailing comma, or whitespace
+// around punctuation. The
 // template has no template literals and no divisions, and Prettier ends every statement with
 // a semicolon, so a line break next to punctuation is never significant.
 const MINIFY =
-	/('(?:\\.|[^'\\])*'|\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\n])+\/)|\s*([=+\-*<>!?:;,|&^(){}[\]])\s*/g;
+	/('(?:\\.|[^'\\])*'|\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\n])+\/)|\s*,\s*(?=[)}\]])|\s*([=+\-*<>!?:;,|&^(){}[\]])\s*/g;
 
 function minify(lines) {
 	return lines
@@ -326,8 +221,10 @@ function minify(lines) {
 			(line) => line && !line.startsWith('//') && !/^\/\*.*\*\/$/.test(line),
 		)
 		.join('\n')
-		.replace(MINIFY, (_match, literal, punctuation) => literal || punctuation)
-		.replace(/,([)}\]])/g, '$1');
+		.replace(
+			MINIFY,
+			(_match, literal, punctuation) => literal || punctuation || '',
+		);
 }
 
 /**
@@ -337,23 +234,27 @@ function minify(lines) {
  * @returns {string} CloudFront Functions code
  */
 function buildFunction(params, handler = 'handle') {
-	validate(params);
+	check(params, PARAMS, 'params');
 	if (!HANDLERS.includes(handler))
 		fail(`Expected handler to be ${HANDLERS.join(' || ')}`);
 	const config = functionConfig(params);
 	if (handler === 'handleParseAuth' && !config.callback)
 		fail('parseAuthPath is not set');
-	const template = fs.readFileSync(TEMPLATE, 'utf8').split('\n');
-	const code = minify(
-		selectLogs(
-			selectSections(template, features(params, handler)),
-			LOG_LEVELS[params.logLevel || 'silent'],
-		),
+	if (
+		config.logoutUri &&
+		(config.logoutRedirect || '').startsWith(config.logoutUri)
 	)
+		fail('logoutRedirectUri starts with logoutUri: logout would never end');
+	const template = fs.readFileSync(TEMPLATE, 'utf8').split('\n');
+	const minLevel = LOG_LEVELS[params.logLevel || 'silent'];
+	const source = selectSections(template, features(params, handler))
+		.join('\n')
+		// An empty statement, because the log may be the body of an if or else
+		.replace(LOG, (log, level) => (level >= minLevel ? log : ';'));
+	const code = minify(source.split('\n'))
 		// Functions as replacements: "$&" in a setting is not a pattern
 		.replace('__HANDLER__', () => handler)
 		.replace('__CONFIG__', () => JSON.stringify(config));
-	assertSupported(code);
 	const size = Buffer.byteLength(code);
 	if (size > MAX_FUNCTION_BYTES)
 		fail(
@@ -369,7 +270,7 @@ function buildFunction(params, handler = 'handle') {
  * @returns {Record<string, string>} values by key
  */
 function keyValueStoreEntries(params) {
-	validate(params);
+	check(params, PARAMS, 'params');
 	return {
 		...(params.csrfProtection && {
 			nonceSigningSecret: params.csrfProtection.nonceSigningSecret,
@@ -383,7 +284,6 @@ function keyValueStoreEntries(params) {
 module.exports = {
 	buildFunction,
 	keyValueStoreEntries,
-	assertSupported,
 	HANDLERS,
 	MAX_FUNCTION_BYTES,
 };

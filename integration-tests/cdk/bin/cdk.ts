@@ -5,6 +5,7 @@ import { CloudFrontFunctionsScenarioStack } from '../lib/CloudFrontFunctionsScen
 import { TEST_ENV } from '../lib/environment';
 import { TestScenarioStack } from '../lib/TestScenarioStack';
 import { SCENARIOS } from '../../scenarios';
+import { TARGET } from '../../target';
 
 const app = new cdk.App();
 
@@ -13,9 +14,11 @@ const testStacks = SCENARIOS.map(
 	(config) => new TestScenarioStack(app, config.stackName, config),
 );
 
-// The same scenarios on the CloudFront Functions build
-for (const config of SCENARIOS) {
-	new CloudFrontFunctionsScenarioStack(app, config);
+// The same scenarios on the CloudFront Functions build (see target.ts)
+if (TARGET === 'cloudfront-functions') {
+	for (const config of SCENARIOS) {
+		new CloudFrontFunctionsScenarioStack(app, config);
+	}
 }
 
 // GitHub Actions OIDC role (see README "One-Time Setup"). Same environment as

@@ -14,7 +14,6 @@ interface BuildModule {
 	HANDLERS: string[];
 	buildFunction: (settings: Settings, handler?: string) => string;
 	keyValueStoreEntries: (settings: Settings) => Record<string, string>;
-	assertSupported: (code: string) => void;
 	MAX_FUNCTION_BYTES: number;
 }
 interface Value {
@@ -50,13 +49,8 @@ interface FetchAnswer {
 }
 type FetchFake = (path: string, options: FetchOptions) => FetchAnswer;
 
-const {
-	HANDLERS,
-	buildFunction,
-	keyValueStoreEntries,
-	assertSupported,
-	MAX_FUNCTION_BYTES,
-} = jest.requireActual<BuildModule>('../../cloudfront-functions/build.js');
+const { HANDLERS, buildFunction, keyValueStoreEntries, MAX_FUNCTION_BYTES } =
+	jest.requireActual<BuildModule>('../../cloudfront-functions/build.js');
 
 const REGION = 'us-east-1';
 const POOL_ID = 'us-east-1_AbCdEfGhI';
@@ -74,13 +68,13 @@ const SETTINGS: Settings = {
 	userPoolAppId: CLIENT_ID,
 	userPoolDomain: DOMAIN,
 	cognitoOriginId: 'cognito',
+	jwksOriginId: 'cognito-idp',
 	parseAuthPath: '/parseauth',
 	logoutConfiguration: { logoutUri: '/logout', logoutRedirectUri: '/' },
 	httpOnly: true,
 	sameSite: 'Lax',
 };
 
-const JWKS_SETTINGS: Settings = { ...SETTINGS, jwksOriginId: 'cognito-idp' };
 const CSRF_SETTINGS: Settings = {
 	...SETTINGS,
 	csrfProtection: { nonceSigningSecret: SECRET },
@@ -322,11 +316,9 @@ function attributesOf(result: CffResult, name: string) {
 
 describe('cloudfront functions build', () => {
 	const EVERYTHING: Settings = {
-		...JWKS_SETTINGS,
 		userPoolAppSecret: 'client-secret',
 		...CSRF_SETTINGS,
 		logLevel: 'trace',
-		cognitoLogout: true,
 		cookieDomain: 'a-long-subdomain.example-domain.com',
 		cookieSettingsOverrides: Object.fromEntries(
 			['idToken', 'accessToken', 'refreshToken'].map((type) => [
@@ -379,6 +371,7 @@ describe('cloudfront functions build', () => {
 		userPoolAppId: CLIENT_ID,
 		userPoolDomain: DOMAIN,
 		cognitoOriginId: 'cognito',
+		jwksOriginId: 'cognito-idp',
 	};
 
 	test.each(Object.entries(PARAMS).filter(([name]) => !(name in MINIMAL)))(
@@ -397,12 +390,12 @@ describe('cloudfront functions build', () => {
 	);
 
 	test.each([
-		[{ region: '' }, 'Expected params.region to be a string'],
-		[{ region: 1 }, 'Expected params.region to be a string'],
+		[{ region: '' }, 'Expected params.region to be a non-empty string'],
+		[{ region: 1 }, 'Expected params.region to be a non-empty string'],
 		[{ cookieExpirationDays: '1' }, 'params.cookieExpirationDays'],
 		[{ disableCookieDomain: 'yes' }, 'params.disableCookieDomain'],
 		[{ httpOnly: 'yes' }, 'params.httpOnly'],
-		[{ sameSite: 'lax' }, 'params.sameSite to be a Strict || Lax || None'],
+		[{ sameSite: 'lax' }, 'params.sameSite to be Strict || Lax || None'],
 		[{ logLevel: 'verbose' }, 'params.logLevel'],
 		[{ cookiePath: '/; Domain=x' }, 'params.cookiePath'],
 		[{ cookieDomain: 'a; b' }, 'params.cookieDomain'],
@@ -420,10 +413,25 @@ describe('cloudfront functions build', () => {
 			'idToken.sameSite',
 		],
 		[{ logoutPath: '/logout' }, 'params.logoutPath is not a setting'],
+		[{ userPoolDomain: 'https://a.example' }, 'params.userPoolDomain'],
+		[
+			{
+				logoutConfiguration: { logoutUri: '/out', logoutRedirectUri: '/out2' },
+			},
+			'logout would never end',
+		],
 	])('rejects %j', (override, message) => {
 		expect(() => buildFunction({ ...SETTINGS, ...override })).toThrow(
 			new RegExp(message.replace(/[|.]/g, '\\$&'), 'i'),
 		);
+	});
+
+	test('keeps strings that look like syntax, in the template and in the settings', () => {
+		const code = buildFunction({ ...MINIMAL, cookiePath: '/foo/...,}bar' });
+
+		expect(code).toContain('Path=/foo/...,}bar');
+		expect(code).toContain("replace('//issuer-','//')");
+		expect(code).toContain('/[()]/g');
 	});
 
 	test('rejects an unknown handler, and handleParseAuth without parseAuthPath', () => {
@@ -433,28 +441,6 @@ describe('cloudfront functions build', () => {
 		expect(() => buildFunction(MINIMAL, 'handleParseAuth')).toThrow(
 			'parseAuthPath is not set',
 		);
-	});
-
-	test('keeps the nonce signing secret out of the code, for the KeyValueStore', () => {
-		HANDLERS.forEach((handler) => {
-			expect(buildFunction(CSRF_SETTINGS, handler)).not.toContain(SECRET);
-		});
-
-		expect(keyValueStoreEntries(CSRF_SETTINGS)).toStrictEqual({
-			nonceSigningSecret: SECRET,
-		});
-		expect(keyValueStoreEntries(SETTINGS)).toStrictEqual({});
-	});
-
-	test.each([
-		['for (const a of b) {}', 'for...of'],
-		['const a = b?.c;', 'optional chaining'],
-		['const a = { ...b };', 'spread'],
-		['f(await g());', 'await inside call arguments'],
-	])('rejects syntax the runtime does not run: %s', (code, name) => {
-		expect(() => {
-			assertSupported(code);
-		}).toThrow(name);
 	});
 });
 
@@ -507,9 +493,11 @@ describe('cloudfront functions viewer request', () => {
 	test.each([
 		['a forged signature', idToken({}, { key: otherKey.privateKey })],
 		['a wrong audience', idToken({ aud: 'another-client' })],
+		['another token_use', idToken({ token_use: 'access' })],
+		['a token that expires now', idToken({ exp: now() })],
+		['a token whose payload is null', 'e30.bnVsbA.x'],
 		['a wrong issuer', idToken({ iss: 'https://issuer.example.com' })],
 		['an access token in the id token cookie', accessToken()],
-		['an unknown key id', idToken({}, { kid: 'rotated-away' })],
 		['alg HS256', idToken({}, { alg: 'HS256' })],
 		['a malformed token', 'not-a-jwt'],
 		['an expired token', idToken({ exp: now() - 10 })],
@@ -532,6 +520,66 @@ describe('cloudfront functions viewer request', () => {
 			expect(withRefresh.calls[0].form.get('refresh_token')).toBe('r');
 		},
 	);
+
+	test('accepts both issuer names that Cognito has for a user pool', async () => {
+		const iss = ISSUER.replace('//cognito-idp', '//issuer-cognito-idp');
+		const req = request('/page', userCookies({ id: idToken({ iss }) }));
+
+		await expect(runtime().handle(req)).resolves.toBe(req);
+	});
+
+	test('refuses an access token of another client', async () => {
+		const rt = runtime({ ...SETTINGS, tokenUse: 'access' });
+		const access = accessToken({ client_id: 'another-client' });
+		const result = await rt.handle(request('/', userCookies({ access })));
+
+		expect(location(result).hostname).toBe(DOMAIN);
+	});
+
+	test('ignores a valid token in a cookie with another name', async () => {
+		const other = `X${BASE.slice(1)}.alice.idToken`;
+		const result = await runtime().handle(request('/', { [other]: idToken() }));
+
+		expect(location(result).hostname).toBe(DOMAIN);
+	});
+
+	/** A request with several cookies of one name, as after a change of cookieDomain. */
+	const duplicate = (kind: string, values: string[]) => {
+		const req = request('/page');
+		req.cookies[`${BASE}.alice.${kind}`] = {
+			value: values[0],
+			multiValue: values.map((value) => ({ value })),
+		};
+		return req;
+	};
+
+	test.each([
+		['first', [idToken({ exp: now() - 10 }), idToken()]],
+		['last', [idToken(), idToken({ exp: now() - 10 })]],
+	])(
+		'a stale cookie that comes %s does not hide the current token',
+		async (_name, values) => {
+			const req = duplicate('idToken', values);
+
+			await expect(runtime().handle(req)).resolves.toBe(req);
+		},
+	);
+
+	test('uses the newest refresh token of the last user, whatever encoding LastAuthUser has', async () => {
+		const rt = runtime();
+		rt.answer(() => ({ status: 200, body: '' }));
+		await rt.handle(
+			request('/logout', {
+				[`${BASE}.bob.refreshToken`]: 'bob',
+				[`${BASE}.caf%C3%A9%40work.refreshToken`]: 'cafe',
+				[`${BASE}.zoe.refreshToken`]: 'zoe',
+				// As the Lambda@Edge version writes it
+				[`${BASE}.LastAuthUser`]: 'caf%C3%A9@work',
+			}),
+		);
+
+		expect(rt.calls[0].form.get('token')).toBe('cafe');
+	});
 
 	test('accepts a valid access token when tokenUse is access', async () => {
 		const rt = runtime({ ...SETTINGS, tokenUse: 'access' });
@@ -562,7 +610,7 @@ describe('cloudfront functions JWKS on a KVS miss', () => {
 	});
 
 	test('fetches the JWKS with one call and forwards a valid token', async () => {
-		const rt = runtime(JWKS_SETTINGS);
+		const rt = runtime();
 		rt.answer(() => ({ status: 200, body: jwksBody('rotated-kid') }));
 		const req = request(
 			'/page',
@@ -595,34 +643,27 @@ describe('cloudfront functions JWKS on a KVS miss', () => {
 	];
 
 	test.each(BAD_AFTER_FETCH)(
-		'redirects to the hosted UI for %s',
+		'%s: hosted UI, or back to the same URL to refresh with a refresh token',
 		async (_name, token, body) => {
-			const rt = runtime(JWKS_SETTINGS);
-			rt.answer(() => ({ status: 200, body }));
-			const result = await rt.handle(
-				request('/page', userCookies({ id: token })),
-			);
+			const send = async (refresh?: string) => {
+				const rt = runtime();
+				rt.answer(() => ({ status: 200, body }));
+				const cookies = userCookies({ id: token, refresh });
+				const result = await rt.handle(request('/page', cookies, { q: 'v' }));
+				return { result, calls: rt.calls.length };
+			};
+			const alone = await send();
+			const { result, calls } = await send('r');
 
-			expect(location(result).pathname).toBe('/oauth2/authorize');
-			expect(rt.calls).toHaveLength(1);
-		},
-	);
-
-	test.each(BAD_AFTER_FETCH)(
-		'with a refresh token, drops the token and comes back to refresh for %s',
-		async (_name, token, body) => {
-			const rt = runtime(JWKS_SETTINGS);
-			rt.answer(() => ({ status: 200, body }));
-			const result = await rt.handle(
-				request('/page', userCookies({ id: token, refresh: 'r' }), { q: 'v' }),
-			);
-
+			expect(location(alone.result).pathname).toBe('/oauth2/authorize');
 			expect(location(result).href).toBe(`https://${HOST}/page?q=v`);
 			expect(Object.keys(asResponse(result).cookies ?? {})).toStrictEqual([
 				`${BASE}.alice.idToken`,
 			]);
-			expect(attributesOf(result, `${BASE}.alice.idToken`)).toContain('1970');
-			expect(rt.calls).toHaveLength(1);
+			expect(attributesOf(result, `${BASE}.alice.idToken`)).toContain(
+				'Max-Age=0',
+			);
+			expect([alone.calls, calls]).toStrictEqual([1, 1]);
 		},
 	);
 
@@ -634,7 +675,7 @@ describe('cloudfront functions JWKS on a KVS miss', () => {
 	])(
 		'fails closed with 503 when the JWKS cannot be fetched (%s)',
 		async (name, status) => {
-			const rt = runtime(JWKS_SETTINGS);
+			const rt = runtime();
 			if (status === null) rt.fail(name);
 			else rt.answer(() => ({ status, body: '<html>' }));
 			const result = asResponse(
@@ -652,7 +693,7 @@ describe('cloudfront functions JWKS on a KVS miss', () => {
 	);
 
 	test('an expired token with an unknown kid spends the call on the refresh, not the JWKS', async () => {
-		const rt = runtime(JWKS_SETTINGS);
+		const rt = runtime();
 		rt.answer(() => ({ status: 200, body: issued({}, { kid: 'new-kid' }) }));
 		const cookies = userCookies({
 			id: idToken({ exp: now() - 10 }, { kid: 'unknown-kid' }),
@@ -700,11 +741,24 @@ describe('cloudfront functions refresh', () => {
 
 		expect(location(result).pathname).toBe('/oauth2/authorize');
 		expect(attributesOf(result, `${BASE}.alice.refreshToken`)).toContain(
-			'Expires=Thu, 01 Jan 1970',
+			'Max-Age=0',
 		);
 	});
 
-	test.each(['TypeError', 'TimeoutError', 'InternalError'])(
+	test.each([429, 500, 503])(
+		'keeps the session when Cognito answers %d',
+		async (status) => {
+			const rt = runtime();
+			rt.answer(() => ({ status, body: '' }));
+			const result = asResponse(await rt.handle(request('/page', expired())));
+
+			expect(result.statusCode).toBe(503);
+			expect(result.cookies).toBeUndefined();
+			expect(result.headers['cache-control'].value).toBe('no-store');
+		},
+	);
+
+	test.each(['TypeError', 'TimeoutError'])(
 		'fails closed with 503 when Cognito cannot be reached (%s)',
 		async (name) => {
 			const rt = runtime();
@@ -726,7 +780,8 @@ describe('cloudfront functions callback', () => {
 
 	test('exchanges the code with PKCE and sets the cookies', async () => {
 		const rt = runtime();
-		rt.answer(() => ({ status: 200, body: issued() }));
+		const body = issued();
+		rt.answer(() => ({ status: 200, body }));
 		const result = asResponse(await callback(rt, attempt({ back: '/a?b=c' })));
 
 		expect(Object.fromEntries(rt.calls[0].form)).toStrictEqual({
@@ -740,23 +795,27 @@ describe('cloudfront functions callback', () => {
 			'content-type': 'application/x-www-form-urlencoded',
 		});
 		expect(result.headers.location.value).toBe(`https://${HOST}/a?b=c`);
-		expect(Object.keys(result.cookies || {}).sort()).toStrictEqual(
-			[
-				`${BASE}.LastAuthUser`,
-				`${BASE}.alice.accessToken`,
-				`${BASE}.alice.idToken`,
-				`${BASE}.alice.refreshToken`,
-				`${BASE}.alice.tokenScopesString`,
-				`${LOGIN}.nonce`,
-				`${LOGIN}.pkce`,
-			].sort(),
-		);
+		expect(result.headers['cache-control'].value).toContain('no-store');
+		expect(
+			Object.fromEntries(
+				Object.entries(result.cookies ?? {}).map(([k, v]) => [k, v.value]),
+			),
+		).toStrictEqual({
+			[`${BASE}.alice.accessToken`]: body.access_token,
+			[`${BASE}.alice.idToken`]: body.id_token,
+			[`${BASE}.alice.refreshToken`]: body.refresh_token,
+			[`${BASE}.alice.tokenScopesString`]:
+				'phone%20email%20profile%20openid%20aws.cognito.signin.user.admin',
+			[`${BASE}.LastAuthUser`]: 'alice',
+			[`${LOGIN}.nonce`]: '',
+			[`${LOGIN}.pkce`]: '',
+		});
 		expect(attributesOf(result, `${BASE}.alice.idToken`)).toMatch(
 			new RegExp(
-				`^Secure; Path=/; HttpOnly; SameSite=Lax; Domain=${HOST}; Expires=.+ GMT$`,
+				`^Secure; Path=/; HttpOnly; SameSite=Lax; Domain=${HOST}; Max-Age=31536000$`,
 			),
 		);
-		expect(attributesOf(result, `${LOGIN}.pkce`)).toContain('1970');
+		expect(attributesOf(result, `${LOGIN}.pkce`)).toContain('Max-Age=0');
 	});
 
 	test('without parseAuthPath, takes the code on any path, for a signed-out user', async () => {
@@ -804,14 +863,38 @@ describe('cloudfront functions callback', () => {
 		},
 	);
 
-	test('refuses a login cookie sent twice', async () => {
+	test.each([
+		['a nonce cookie sent twice', 'nonce', [{ value: 'x' }, { value: 'y' }]],
+		['no pkce cookie', 'pkce', undefined],
+	])('refuses %s, with no call', async (_name, name, multiValue) => {
 		const rt = runtime();
+		rt.answer(() => ({ status: 200, body: issued() }));
 		const { cookies, query } = attempt();
 		const req = request('/parseauth', cookies, query);
-		const nonce = req.cookies[`${LOGIN}.nonce`];
-		nonce.multiValue = [{ value: nonce.value }, { value: 'planted' }];
+		const cookie = req.cookies[`${LOGIN}.${name}`];
+		if (multiValue) cookie.multiValue = multiValue;
+		else cookie.value = '';
 
 		expect(asResponse(await rt.handle(req)).statusCode).toBe(400);
+		expect(rt.calls).toHaveLength(0);
+	});
+
+	test('without parseAuthPath, a stale refresh token does not cost the login, and an error ends it', async () => {
+		const rt = runtime({ ...SETTINGS, parseAuthPath: undefined });
+		rt.answer(() => ({ status: 200, body: issued() }));
+		const { cookies, query } = attempt();
+		const stale = userCookies({ refresh: 'stale' });
+		await callback(rt, { cookies: { ...cookies, ...stale }, query }, '/');
+		const refused = await callback(
+			rt,
+			{ cookies, query: { state: query.state, error: 'access_denied' } },
+			'/',
+		);
+
+		expect(rt.calls.map((c) => c.form.get('grant_type'))).toStrictEqual([
+			'authorization_code',
+		]);
+		expect(asResponse(refused).statusCode).toBe(400);
 	});
 
 	test('answers 400 when Cognito rejects the code, 503 when it is unreachable', async () => {
@@ -827,29 +910,20 @@ describe('cloudfront functions callback', () => {
 	test.each([
 		[
 			'a signature that does not match the key in KVS',
-			JWKS_SETTINGS,
 			issued({}, { key: otherKey.privateKey }),
 		],
-		['a wrong audience', JWKS_SETTINGS, issued({ aud: 'another-client' })],
-		[
-			'an unknown kid that nothing could verify later',
-			SETTINGS,
-			issued({}, { kid: 'new-kid' }),
-		],
-	])(
-		'answers 502 when the issued token has %s',
-		async (_name, settings, body) => {
-			const rt = runtime(settings);
-			rt.answer(() => ({ status: 200, body }));
-			const result = asResponse(await callback(rt));
+		['a wrong audience', issued({ aud: 'another-client' })],
+	])('answers 502 when the issued token has %s', async (_name, body) => {
+		const rt = runtime();
+		rt.answer(() => ({ status: 200, body }));
+		const result = asResponse(await callback(rt));
 
-			expect(result.statusCode).toBe(502);
-			expect(result.cookies).toBeUndefined();
-		},
-	);
+		expect(result.statusCode).toBe(502);
+		expect(result.cookies).toBeUndefined();
+	});
 
 	test('sets the cookies for an issued token whose kid is not in KVS, verified on the next request', async () => {
-		const rt = runtime(JWKS_SETTINGS);
+		const rt = runtime();
 		const body = issued({}, { kid: 'new-kid' });
 		rt.answer(() => ({ status: 200, body }));
 		const result = asResponse(await callback(rt));
@@ -900,6 +974,9 @@ describe('cloudfront functions csrfProtection', () => {
 
 		expect(asResponse(result).statusCode).toBe(status);
 		expect(rt.calls).toHaveLength(status === 302 ? 1 : 0);
+		expect(asResponse(result).cookies?.[`${LOGIN}.nonceHmac`]?.value).toBe(
+			status === 302 ? '' : undefined,
+		);
 	});
 
 	test('fails closed when the KeyValueStore has no secret', async () => {
@@ -915,17 +992,18 @@ describe('cloudfront functions app client secret', () => {
 	const WITH_SECRET = { ...SETTINGS, userPoolAppSecret: APP_SECRET };
 	const BASIC = Buffer.from(`${CLIENT_ID}:${APP_SECRET}`).toString('base64');
 
-	test('is kept out of the code of every handler, for the KeyValueStore', () => {
-		const leaks = HANDLERS.filter((handler) =>
-			[APP_SECRET, BASIC].some((s) =>
-				buildFunction(WITH_SECRET, handler).includes(s),
-			),
-		);
+	test('is kept out of the code, like the nonce secret, for the KeyValueStore', () => {
+		const settings = { ...CSRF_SETTINGS, ...WITH_SECRET };
+		const code = HANDLERS.map((name) => buildFunction(settings, name)).join();
 
-		expect(leaks).toStrictEqual([]);
-		expect(keyValueStoreEntries(WITH_SECRET)).toStrictEqual({
+		expect(
+			[APP_SECRET, BASIC, SECRET].filter((s) => code.includes(s)),
+		).toStrictEqual([]);
+		expect(keyValueStoreEntries(settings)).toStrictEqual({
+			nonceSigningSecret: SECRET,
 			userPoolAppSecret: APP_SECRET,
 		});
+		expect(keyValueStoreEntries(SETTINGS)).toStrictEqual({});
 	});
 
 	const { cookies, query } = attempt();
@@ -962,7 +1040,7 @@ describe('cloudfront functions app client secret', () => {
 	);
 
 	test('is never sent to the JWKS origin', async () => {
-		const rt = runtime({ ...WITH_SECRET, jwksOriginId: 'cognito-idp' });
+		const rt = runtime(WITH_SECRET);
 		rt.answer(() => ({ status: 200, body: { keys: [] } }));
 		await rt.handle(
 			request('/', userCookies({ id: idToken({}, { kid: 'other' }) })),
@@ -1021,11 +1099,9 @@ describe('cloudfront functions cookie settings', () => {
 	test('cookieSettingsOverrides change one token cookie each', async () => {
 		const result = await signIn(OVERRIDES);
 		const id = attributesOf(result, `${BASE}.alice.idToken`);
-		const days =
-			(Date.parse(id.replace(/^.*Expires=/, '')) - Date.now()) / 864e5;
 
 		expect(id).toMatch(/^Secure; Path=\/; SameSite=Lax;/);
-		expect(days).toBeCloseTo(1, 2);
+		expect(id).toMatch(/Max-Age=86400$/);
 		expect(attributesOf(result, `${BASE}.alice.refreshToken`)).toMatch(
 			/^Secure; Path=\/refresh; HttpOnly; SameSite=Strict;/,
 		);
@@ -1042,7 +1118,7 @@ describe('cloudfront functions cookie settings', () => {
 		);
 
 		expect(attributesOf(result, `${BASE}.alice.refreshToken`)).toMatch(
-			/Path=\/refresh;.*1970/,
+			/Path=\/refresh;.*Max-Age=0$/,
 		);
 	});
 });
@@ -1066,21 +1142,13 @@ describe('cloudfront functions logout', () => {
 		expect(result.cookies?.[`${BASE}.LastAuthUser`]?.value).toBe('');
 	});
 
-	test('cognitoLogout ends the hosted UI session', async () => {
-		const rt = runtime({ ...SETTINGS, cognitoLogout: true });
-		const url = location(await rt.handle(request('/logout')));
-
-		expect(url.origin + url.pathname).toBe(`https://${DOMAIN}/logout`);
-		expect(url.searchParams.get('logout_uri')).toBe(`https://${HOST}/`);
-	});
-
 	test('clears the cookies even when the revoke call fails', async () => {
 		const rt = runtime();
 		rt.fail('TimeoutError');
 		const result = await rt.handle(request('/logout', signedIn()));
 
 		expect(attributesOf(result, `${BASE}.alice.refreshToken`)).toContain(
-			'1970',
+			'Max-Age=0',
 		);
 	});
 });
@@ -1091,6 +1159,7 @@ describe('cloudfront functions separate handlers', () => {
 		['/index.html', `https://${HOST}/index.html`],
 		[`https://${HOST}/a?b=c`, `https://${HOST}/a?b=c`],
 		[`https://${HOST}`, `https://${HOST}/`],
+		[`/a?u=https://${HOST}/b`, `https://${HOST}/a?u=https://${HOST}/b`],
 		[`https://${HOST}.evil.example.com/`, `https://${HOST}/`],
 		['https://evil.example.com/', `https://${HOST}/`],
 		['//evil.example.com/', `https://${HOST}/`],
@@ -1178,7 +1247,7 @@ describe('cloudfront functions separate handlers', () => {
 			expect(rt.calls[0].path).toBe('/oauth2/revoke');
 			expect(result.headers.location.value).toBe(expected);
 			expect(attributesOf(result, `${BASE}.alice.refreshToken`)).toContain(
-				'1970',
+				'Max-Age=0',
 			);
 		},
 	);

@@ -9,11 +9,9 @@ export interface CloudFrontFunctionParams extends AuthenticatorParams {
 	/** ID of the distribution's origin for `userPoolDomain`. */
 	cognitoOriginId: string;
 	/** ID of the distribution's origin for `cognito-idp.<region>.amazonaws.com`. */
-	jwksOriginId?: string;
+	jwksOriginId: string;
 	/** The token that gives access. Default: `id`, as in the Lambda@Edge version. */
 	tokenUse?: 'id' | 'access';
-	/** Also end the hosted UI session on logout. */
-	cognitoLogout?: boolean;
 }
 
 export type FunctionHandler =
@@ -36,5 +34,3 @@ export function buildFunction(
 export function keyValueStoreEntries(
 	params: CloudFrontFunctionParams,
 ): Record<string, string>;
-
-export function assertSupported(code: string): void;

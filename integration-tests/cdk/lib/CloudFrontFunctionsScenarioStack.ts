@@ -43,6 +43,7 @@ import type { TestScenarioProps } from './TestScenarioStack';
 
 const COGNITO_ORIGIN_ID = 'cognito';
 const JWKS_ORIGIN_ID = 'cognito-idp';
+const UNREACHABLE_ORIGIN_ID = 'unreachable';
 
 /**
  * A scenario of scenarios.ts on the CloudFront Functions build instead of
@@ -117,10 +118,7 @@ export class CloudFrontFunctionsScenarioStack extends cdk.Stack {
 			: undefined;
 		const keyValueStore = new KeyValueStore(this, 'KeyValueStore');
 		const seedKvs = new NodejsFunction(this, 'SeedKvsFn', {
-			entry: path.join(
-				__dirname,
-				'../../../cloudfront-functions/test-stack/lambda/seed-kvs.mjs',
-			),
+			entry: path.join(__dirname, 'seed-kvs.mjs'),
 			runtime: Runtime.NODEJS_22_X,
 			timeout: cdk.Duration.seconds(30),
 			// The KVS client and the SigV4a signer are not in the Lambda-provided SDK
@@ -175,20 +173,27 @@ export class CloudFrontFunctionsScenarioStack extends cdk.Stack {
 			csrfProtection: nonceSigningSecret && {
 				nonceSigningSecret: 'written by SeedKvs',
 			},
-			// As the Lambda@Edge handler of these tests sets it (function.ts)
-			logLevel: 'debug',
+			// Not debug as in function.ts: each entry costs compute, and CloudFront throttles
+			// a function that uses too much
+			logLevel: 'error',
 		};
 		const origin = S3BucketOrigin.withOriginAccessControl(websiteBucket, {
 			originId: 'site',
 		});
 		// CloudFront throttles parallel function changes: one after the other
 		let previous: Construct = seeded;
-		const behavior = (handler: FunctionHandler, cachePolicy: ICachePolicy) => {
-			const fn = new CloudFrontFunction(this, `${handler}Function`, {
-				comment: `${this.stackName} ${handler}`,
+		const behavior = (
+			handler: FunctionHandler,
+			cachePolicy: ICachePolicy,
+			id: string = handler,
+			settings = params,
+			store = keyValueStore,
+		) => {
+			const fn = new CloudFrontFunction(this, `${id}Function`, {
+				comment: `${this.stackName} ${id}`,
 				runtime: FunctionRuntime.JS_2_0,
-				code: FunctionCode.fromInline(buildFunction(params, handler)),
-				keyValueStore,
+				code: FunctionCode.fromInline(buildFunction(settings, handler)),
+				keyValueStore: store,
 			});
 			fn.node.addDependency(previous);
 			previous = fn;
@@ -207,20 +212,43 @@ export class CloudFrontFunctionsScenarioStack extends cdk.Stack {
 			comment: `${this.stackName} - ${config.testScenario}`,
 			defaultRootObject: 'index.html',
 			defaultBehavior: behavior('handle', CachePolicy.CACHING_OPTIMIZED),
-			additionalBehaviors: Object.fromEntries(
-				Object.entries(config.separateHandlers ?? {}).map(
-					([pathPattern, handler]) => [
-						pathPattern,
-						behavior(handler, CachePolicy.CACHING_DISABLED),
-					],
+			additionalBehaviors: {
+				...Object.fromEntries(
+					Object.entries(config.separateHandlers ?? {}).map(
+						([pathPattern, handler]) => [
+							pathPattern,
+							behavior(handler, CachePolicy.CACHING_DISABLED),
+						],
+					),
 				),
-			),
+				// For playwright/tests/network-calls.ts
+				...(config.testScenario === 'basic-auth' && {
+					'/unreachable/*': behavior(
+						'handle',
+						CachePolicy.CACHING_DISABLED,
+						'unreachable',
+						{
+							...params,
+							cognitoOriginId: UNREACHABLE_ORIGIN_ID,
+							jwksOriginId: UNREACHABLE_ORIGIN_ID,
+						},
+					),
+					'/uncached/*': behavior(
+						'handle',
+						CachePolicy.CACHING_DISABLED,
+						'uncached',
+						params,
+						new KeyValueStore(this, 'EmptyKeyValueStore'),
+					),
+				}),
+			},
 		});
 		// The origins the functions call. Viewers never reach them: no behavior.
 		// Origins.0 is the website bucket.
 		const callOrigins = [
 			[COGNITO_ORIGIN_ID, userPoolDomainName],
 			[JWKS_ORIGIN_ID, `cognito-idp.${this.region}.amazonaws.com`],
+			[UNREACHABLE_ORIGIN_ID, 'unreachable.invalid'],
 		];
 		callOrigins.forEach(([Id, DomainName], index) => {
 			(distribution.node.defaultChild as CfnDistribution).addPropertyOverride(

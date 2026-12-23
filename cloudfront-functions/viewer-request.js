@@ -6,7 +6,7 @@ import cf from 'cloudfront';
 // cloudfront-functions/build.js generates one function per Authenticator handler from this
 // template: it replaces __CONFIG__ with the settings and keeps only the code they need.
 //   // @if <name>... / // @end   kept when one of the names is on: a handler (handle,
-//                                handleSignIn...) or a feature (csrf, overrides, jwks...)
+//                                handleSignIn...) or a feature (csrf, log, secret...)
 //   log(<level>, ...)            kept when logLevel is at or below the level, with pino's
 //                                numbers: 10 trace, 20 debug, 30 info, 40 warn, 50 error
 //
@@ -21,8 +21,6 @@ import cf from 'cloudfront';
 
 const C = __CONFIG__;
 const BASE = 'CognitoIdentityServiceProvider.' + C.client;
-const EXPIRED = 'Thu, 01 Jan 1970 00:00:00 GMT';
-const FORM = 'application/x-www-form-urlencoded';
 
 // ctx: r request, q its query string, h host, c cookies, n now in seconds, spent when the
 // JWKS took the network call
@@ -51,16 +49,21 @@ function json(part) {
 function decode(token) {
 	const parts = (token || '').split('.');
 	try {
-		return { header: json(parts[0]), payload: json(parts[1]), parts: parts };
+		return {
+			header: json(parts[0]) || {},
+			payload: json(parts[1]) || {},
+			parts: parts,
+		};
 	} catch (_e) {
 		return null;
 	}
 }
 
-// Every claim except exp.
+// Every claim except exp. Cognito has two issuer names for a user pool, cognito-idp.<region>
+// and issuer-cognito-idp.<region>.
 function claimsOk(p) {
 	return (
-		p.iss === C.issuer &&
+		String(p.iss).replace('//issuer-', '//') === C.issuer &&
 		p.token_use === C.use &&
 		(C.use === 'id' ? p.aud : p.client_id) === C.client
 	);
@@ -78,7 +81,6 @@ async function signatureOk(ctx, d, canFetch) {
 	} catch (_e) {
 		jwk = null;
 	}
-	// @if jwks
 	if (!jwk && canFetch) {
 		log(20, 'Key not in KeyValueStore, fetching the JWKS', { kid: kid });
 		ctx.spent = true;
@@ -90,7 +92,6 @@ async function signatureOk(ctx, d, canFetch) {
 		const body = await res.json();
 		jwk = body.keys.find((k) => k.kid === kid);
 	}
-	// @end
 	if (!jwk) return null;
 	try {
 		const subtle = require('webcrypto').subtle;
@@ -121,21 +122,35 @@ function encodeName(name) {
 		.replace(/[()]/g, (s) => (s === '(' ? '%28' : '%29'));
 }
 
-// The token cookies, of the last signed-in user if there are several.
+function expiry(token) {
+	const d = decode(token);
+	return (d && d.payload.exp) || 0;
+}
+
+// The token cookies. A browser can send several with one name (set with another Domain or
+// Path before a settings change) or for several users: take the token that expires last, and
+// the refresh token of the last signed-in user.
 function readTokens(ctx) {
 	const last = ctx.c[BASE + '.LastAuthUser'];
-	const user = last && [last.value, encodeName(last.value)];
+	// Its value may leave characters as they are that are encoded in a cookie name
+	const user = last && last.value.split('%').map(encodeName).join('%');
 	const tokens = {};
 	for (const name in ctx.c) {
 		const m = /^(.+)\.(idToken|accessToken|refreshToken)$/.exec(
 			name.slice(BASE.length + 1),
 		);
-		if (
-			m &&
-			name.startsWith(BASE + '.') &&
-			(!tokens[m[2]] || (user && user.includes(m[1])))
-		)
-			tokens[m[2]] = ctx.c[name].value;
+		if (m && name.startsWith(BASE + '.'))
+			(ctx.c[name].multiValue || [ctx.c[name]]).forEach((c) => {
+				const old = tokens[m[2]];
+				// Decodes only when there are several: it costs compute on every request
+				if (
+					!old ||
+					(m[2] === C.use + 'Token'
+						? expiry(c.value) > expiry(old)
+						: m[1] === user)
+				)
+					tokens[m[2]] = c.value;
+			});
 	}
 	log(20, 'Found tokens in cookie', { tokenNames: Object.keys(tokens) });
 	return tokens;
@@ -144,16 +159,13 @@ function readTokens(ctx) {
 // Set-Cookie attributes of a token cookie. C.cookie is [days, attributes]; the build
 // resolves cookieSettingsOverrides to the same pair per cookie type.
 function attributes(ctx, name, expired) {
-	let s = C.cookie;
-	// @if overrides
-	s = C.overrides[name.slice(name.lastIndexOf('.') + 1)] || s;
-	// @end
+	const s = C.overrides[name.slice(name.lastIndexOf('.') + 1)] || C.cookie;
 	const domain = C.domain === null ? ctx.h : C.domain;
 	return (
 		s[1] +
 		(domain && '; Domain=' + domain) +
-		'; Expires=' +
-		(expired ? EXPIRED : new Date((ctx.n + s[0] * 86400) * 1000).toUTCString())
+		'; Max-Age=' +
+		(expired ? 0 : Math.round(s[0] * 86400))
 	);
 }
 
@@ -164,7 +176,7 @@ function loginCookies(ctx, cookies, values) {
 			value: values[name],
 			attributes:
 				'Secure; HttpOnly; Path=/; SameSite=Lax; ' +
-				(values[name] ? 'Max-Age=600' : 'Expires=' + EXPIRED),
+				(values[name] ? 'Max-Age=600' : 'Max-Age=0'),
 		};
 	return cookies;
 }
@@ -190,9 +202,7 @@ function redirect(location, cookies) {
 		statusCode: 302,
 		headers: {
 			location: { value: location },
-			'cache-control': {
-				value: 'no-cache, no-store, max-age=0, must-revalidate',
-			},
+			'cache-control': { value: 'no-store' },
 		},
 		cookies: cookies || {},
 	};
@@ -220,16 +230,17 @@ function site(ctx, path) {
 	return 'https://' + ctx.h + (ok ? path : '/');
 }
 
-// @if handleSignIn handleRefreshToken logoutParam
+// @if logout handleSignIn handleRefreshToken handleSignOut
 // The redirect_uri parameter, a URL or a path of this host. Default: the home page.
 function redirectParam(ctx) {
+	const origin = 'https://' + ctx.h;
 	let path;
 	try {
 		path = decodeURIComponent(ctx.q.redirect_uri.value);
 	} catch (_e) {
 		path = '/';
 	}
-	return site(ctx, path.replace('https://' + ctx.h, '') || '/');
+	return site(ctx, path.startsWith(origin) ? path.slice(origin.length) : path);
 }
 // @end
 
@@ -259,7 +270,7 @@ async function login(ctx, cookies) {
 	// @if csrf
 	values.nonceHmac = await sign(values.nonce);
 	// @end
-	log(20, 'Redirecting user to Cognito User Pool');
+	log(20, 'Redirecting to Cognito');
 	return redirect(
 		'https://' +
 			C.authDomain +
@@ -283,7 +294,7 @@ async function login(ctx, cookies) {
 
 // @if handle handleParseAuth handleRefreshToken handleSignOut
 // The one network call to Cognito. Resolves to the response, or null when Cognito cannot
-// be reached (TypeError, TimeoutError, InternalError).
+// answer now.
 async function cognito(path, fields) {
 	fields.client_id = C.client;
 	log(20, 'Calling Cognito', { path: path, grant: fields.grant_type });
@@ -296,7 +307,7 @@ async function cognito(path, fields) {
 			originId: C.cognitoOrigin,
 			method: 'POST',
 			headers: {
-				'content-type': FORM,
+				'content-type': 'application/x-www-form-urlencoded',
 				// @if secret
 				authorization: 'Basic ' + basic,
 				// @end
@@ -312,11 +323,13 @@ async function cognito(path, fields) {
 				status: res.status,
 				oauthError: body.error,
 			});
+		// Throttling and server errors say nothing about the code or the token
+		if (res.status === 429 || res.status > 499) return null;
 		return { ok: res.ok, body: body };
 	} catch (e) {
 		log(50, 'Unable to reach Cognito', {
 			path: path,
-			err: { type: e.name, message: e.message },
+			err: String(e),
 		});
 		return null;
 	}
@@ -332,8 +345,8 @@ async function signedIn(ctx, body, location) {
 	const d = decode(C.use === 'id' ? body.id_token : body.access_token);
 	let ok = false;
 	if (d && claimsOk(d.payload)) ok = await signatureOk(ctx, d, false);
-	if (ok === false || (ok === null && !C.jwksOrigin)) {
-		log(50, 'Cognito issued a token that does not verify');
+	if (ok === false) {
+		log(50, 'Issued token does not verify');
 		return page(502, 'Bad Gateway');
 	}
 	const user = d.payload['cognito:username'] || d.payload.username;
@@ -356,7 +369,7 @@ async function signedIn(ctx, body, location) {
 		),
 	);
 	set('LastAuthUser', encodeName(user));
-	log(20, 'Generated set-cookie response', {
+	log(20, 'Setting cookies', {
 		cookieNames: Object.keys(cookies),
 	});
 	return redirect(location, clearLogin(ctx, cookies));
@@ -383,7 +396,7 @@ async function checkState(ctx, get) {
 	return state.redirect_uri;
 }
 
-async function parseAuth(ctx) {
+async function handleParseAuth(ctx) {
 	// A name sent twice is refused: a browser keeps one __Host- cookie per name.
 	const get = (name) => {
 		const c = ctx.c['__Host-' + BASE + '.' + name];
@@ -427,23 +440,10 @@ async function refresh(ctx, tokens, location) {
 // @if logout handleSignOut
 // Cookies are cleared even when the revocation fails, as in the Lambda@Edge version.
 async function signOut(ctx, tokens) {
-	log(30, 'Revoking tokens. Clearing cookies...');
+	log(30, 'Signing out');
 	if (tokens.refreshToken)
 		await cognito('/oauth2/revoke', { token: tokens.refreshToken });
-	let location = C.logoutRedirect;
-	// @if logoutParam
-	if (!location) location = redirectParam(ctx);
-	// @end
-	// @if cognitoLogout
-	location =
-		'https://' +
-		C.authDomain +
-		'/logout?' +
-		form({
-			client_id: C.client,
-			logout_uri: location.charAt(0) === '/' ? site(ctx, location) : location,
-		});
-	// @end
+	const location = C.logoutRedirect || redirectParam(ctx);
 	return redirect(location, clearLogin(ctx, clearTokens(ctx, '')));
 }
 // @end
@@ -468,19 +468,22 @@ async function check(ctx, token) {
 // @if handle
 async function handle(ctx) {
 	const uri = ctx.r.uri;
-	if (C.callback && uri === C.callback) return parseAuth(ctx);
+	if (C.callback && uri === C.callback) return handleParseAuth(ctx);
 	const tokens = readTokens(ctx);
 	// @if logout
 	if (uri.startsWith(C.logoutUri)) return signOut(ctx, tokens);
 	// @end
 	const ok = await check(ctx, tokens[C.use + 'Token']);
 	if (ok) return ctx.r;
-	const code = !C.callback && ctx.q.code && ctx.q.state;
+	const code = !C.callback && ctx.q.state && (ctx.q.code || ctx.q.error);
 	// The JWKS took the call: drop the bad token and come back for the next one.
 	if (ctx.spent && (tokens.refreshToken || code))
 		return redirect(site(ctx, here(ctx)), clearTokens(ctx, C.use + 'Token'));
-	if (tokens.refreshToken) return refresh(ctx, tokens, site(ctx, here(ctx)));
-	return code ? parseAuth(ctx) : login(ctx);
+	// Before the refresh: a refresh token that Cognito rejects must not cost a new login.
+	if (code) return handleParseAuth(ctx);
+	return tokens.refreshToken
+		? refresh(ctx, tokens, site(ctx, here(ctx)))
+		: login(ctx);
 }
 // @end
 
@@ -489,12 +492,6 @@ async function handleSignIn(ctx) {
 	const tokens = readTokens(ctx);
 	const ok = await check(ctx, tokens[C.use + 'Token']);
 	return ok ? redirect(redirectParam(ctx)) : login(ctx);
-}
-// @end
-
-// @if handleParseAuth
-async function handleParseAuth(ctx) {
-	return parseAuth(ctx);
 }
 // @end
 
@@ -518,7 +515,7 @@ async function handleSignOut(ctx) {
 // Called by CloudFront.
 async function handler(event) {
 	const r = event.request;
-	log(20, 'Handling CloudFront Functions event', {
+	log(20, 'Handling event', {
 		path: r.uri,
 		cookieNames: Object.keys(r.cookies),
 	});
@@ -535,7 +532,7 @@ async function handler(event) {
 	} catch (e) {
 		// The JWKS, or the KeyValueStore: fail closed.
 		log(50, 'Unable to check the request', {
-			err: { type: e.name, message: e.message },
+			err: String(e),
 		});
 		return page(503, 'keys_unavailable');
 	}
