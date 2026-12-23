@@ -1,12 +1,18 @@
-// Custom resource: copies the user pool's public keys (JWKS) into the KeyValueStore the
-// CloudFront Function reads, one key per kid: 'jwk.<kid>' -> { "n": ..., "e": ... }.
-// A KVS value is 1 KB at most, so the whole JWKS does not fit in one key.
+// Custom resource: writes what the CloudFront Function reads from its KeyValueStore.
+//   - the user pool's public keys (JWKS), one key per kid: 'jwk.<kid>' -> { "n": ..., "e": ... }
+//     (a KVS value is 1 KB at most, so the whole JWKS does not fit in one key)
+//   - with NonceSecretArn, 'nonceSigningSecret' from that Secrets Manager secret. Only the
+//     secret's ARN is in the template.
 import '@aws-sdk/signature-v4a'; // the KVS data plane is signed with SigV4a
 import {
 	CloudFrontKeyValueStoreClient,
 	DescribeKeyValueStoreCommand,
 	UpdateKeysCommand,
 } from '@aws-sdk/client-cloudfront-keyvaluestore';
+import {
+	GetSecretValueCommand,
+	SecretsManagerClient,
+} from '@aws-sdk/client-secrets-manager';
 
 const kvs = new CloudFrontKeyValueStoreClient({});
 
@@ -14,7 +20,7 @@ export async function handler(event) {
 	if (event.RequestType === 'Delete') {
 		return { PhysicalResourceId: event.PhysicalResourceId };
 	}
-	const { KvsARN, JwksUrl } = event.ResourceProperties;
+	const { KvsARN, JwksUrl, NonceSecretArn } = event.ResourceProperties;
 	const response = await fetch(JwksUrl);
 	if (!response.ok) {
 		throw new Error(`JWKS ${JwksUrl} returned ${response.status}`);
@@ -24,6 +30,12 @@ export async function handler(event) {
 		Key: `jwk.${k.kid}`,
 		Value: JSON.stringify({ n: k.n, e: k.e }),
 	}));
+	if (NonceSecretArn) {
+		const { SecretString } = await new SecretsManagerClient({}).send(
+			new GetSecretValueCommand({ SecretId: NonceSecretArn }),
+		);
+		puts.push({ Key: 'nonceSigningSecret', Value: SecretString });
+	}
 	const { ETag } = await kvs.send(new DescribeKeyValueStoreCommand({ KvsARN }));
 	await kvs.send(new UpdateKeysCommand({ KvsARN, IfMatch: ETag, Puts: puts }));
 	console.log(`wrote ${puts.length} keys`);

@@ -22,6 +22,7 @@ const outputs = Object.values(
 )[0];
 const SITE = `https://${outputs.DistributionDomain}`;
 const BASE = `CognitoIdentityServiceProvider.${outputs.ClientId}`;
+const LOGIN = `__Host-${BASE}`; // cookies of a login attempt: .nonce and .pkce
 const USER = outputs.TestUsername;
 const WAIT_EXPIRY = process.argv.includes('--wait-expiry');
 
@@ -62,17 +63,19 @@ async function get(path, cookies = {}) {
 		headers: cookie ? { cookie } : {},
 	});
 	const setCookies = {};
+	const attributes = {};
 	response.headers.getSetCookie().forEach((line) => {
-		const [pair] = line.split(';');
+		const [pair, ...rest] = line.split('; ');
 		const eq = pair.indexOf('=');
 		setCookies[pair.slice(0, eq)] = pair.slice(eq + 1);
+		attributes[pair.slice(0, eq)] = rest;
 	});
 	return {
 		status: response.status,
 		location: response.headers.get('location') || '',
-		error: response.headers.get('x-cognito-at-edge-error') || '',
 		body: await response.text(),
 		setCookies,
+		attributes,
 	};
 }
 
@@ -144,8 +147,15 @@ async function main() {
 		`${anonymous.status}`,
 	);
 	check(
-		'no cookie: state cookie set',
-		Boolean(anonymous.setCookies[`${BASE}.state`]),
+		'no cookie: nonce and PKCE cookies set, host-only and HttpOnly',
+		['nonce', 'pkce'].every((name) => {
+			const attributes = anonymous.attributes[`${LOGIN}.${name}`] || [];
+			return (
+				attributes.includes('HttpOnly') &&
+				attributes.includes('Path=/') &&
+				!attributes.some((a) => a.startsWith('Domain'))
+			);
+		}),
 	);
 
 	// --- Browser login ---------------------------------------------------------------
@@ -159,7 +169,22 @@ async function main() {
 			Boolean(id && refresh && id.httpOnly && id.secure && refresh.httpOnly),
 			`idToken ${short(id && id.value)}`,
 		);
-		check('state cookie cleared after login', !cookies[`${BASE}.state`]);
+		const access = cookies[`${BASE}.${USER}.accessToken`];
+		check(
+			'cookieSettingsOverrides: only the access token cookie differs',
+			Boolean(access) &&
+				!access.httpOnly &&
+				access.sameSite === 'Strict' &&
+				id.sameSite === 'Lax',
+		);
+		check(
+			'disableCookieDomain: host-only cookies',
+			id.domain === outputs.DistributionDomain,
+		);
+		check(
+			'login cookies cleared after login',
+			!cookies[`${LOGIN}.nonce`] && !cookies[`${LOGIN}.pkce`],
+		);
 		const idToken = id.value;
 		const refreshToken = refresh.value;
 
@@ -175,6 +200,17 @@ async function main() {
 		check(
 			'forged signature: 302 to the hosted UI',
 			isAuthorize(await get('/', sessionCookies({ id: tampered }))),
+		);
+		const forgedRefresh = await get(
+			'/?f=1',
+			sessionCookies({ id: tampered, refresh: refreshToken }),
+		);
+		check(
+			'forged signature + refresh token: verified, then refreshed in the same request',
+			forgedRefresh.status === 302 &&
+				forgedRefresh.location === `${SITE}/?f=1` &&
+				Boolean(forgedRefresh.setCookies[`${BASE}.${USER}.idToken`]),
+			`${forgedRefresh.status}`,
 		);
 		const wrongAud = forge(idToken, { aud: 'another-client' });
 		check(
@@ -203,7 +239,7 @@ async function main() {
 			refreshed.status === 302 &&
 				refreshed.location === `${SITE}/?r=1` &&
 				Boolean(newId),
-			`${refreshed.status} ${refreshed.error} new idToken ${short(newId)}`,
+			`${refreshed.status} new idToken ${short(newId)}`,
 		);
 		const afterRefresh = await get('/', sessionCookies({ id: newId }));
 		check(
@@ -229,15 +265,26 @@ async function main() {
 			'unknown (forged) kid: JWKS fetched, kid not in it, 302 to the hosted UI',
 			isAuthorize(await get('/', sessionCookies({ id: forgedKid }))),
 		);
+		const spent = await get(
+			'/?k=1',
+			sessionCookies({ id: forgedKid, refresh: refreshToken }),
+		);
+		check(
+			'unknown kid + refresh token: the JWKS took the call, drops the token and comes back',
+			spent.status === 302 &&
+				spent.location === `${SITE}/?k=1` &&
+				spent.setCookies[`${BASE}.${USER}.idToken`] === '',
+			`${spent.status}`,
+		);
 		const forgedUnreachable = await get(
 			'/unreachable/index.html',
 			sessionCookies({ id: forgedKid }),
 		);
 		check(
-			'unknown kid, JWKS endpoint unreachable: 503 jwks_unavailable',
+			'unknown kid, JWKS endpoint unreachable: 503 keys_unavailable',
 			forgedUnreachable.status === 503 &&
-				forgedUnreachable.body.includes('jwks_unavailable'),
-			`${forgedUnreachable.status} ${forgedUnreachable.error}`,
+				forgedUnreachable.body.includes('keys_unavailable'),
+			`${forgedUnreachable.status} ${forgedUnreachable.body}`,
 		);
 		const kidKey = `jwk.${headerOf(newId).kid}`;
 		const saved = await kvs.send(new GetKeyCommand({ KvsARN, Key: kidKey }));
@@ -252,8 +299,8 @@ async function main() {
 			check(
 				'kid missing from KVS, JWKS endpoint unreachable: 503 (fail closed)',
 				missUnreachable.status === 503 &&
-					missUnreachable.body.includes('jwks_unavailable'),
-				`${missUnreachable.status} ${missUnreachable.error}`,
+					missUnreachable.body.includes('keys_unavailable'),
+				`${missUnreachable.status} ${missUnreachable.body}`,
 			);
 			const missFetched = await get('/', sessionCookies({ id: newId }));
 			check(
@@ -276,24 +323,32 @@ async function main() {
 		);
 
 		// --- Callback --------------------------------------------------------------------
-		const state = anonymous.setCookies[`${BASE}.state`];
-		const stateValue = state.split('.')[0];
-		const mismatch = await get(`/parseauth?code=x&state=other`, {
-			[`${BASE}.state`]: state,
-		});
+		const loginCookies = Object.fromEntries(
+			Object.entries(anonymous.setCookies).filter(([name]) =>
+				name.startsWith(LOGIN),
+			),
+		);
+		const stateValue = authorize.searchParams.get('state');
+		const otherState = b64url(
+			JSON.stringify({ nonce: 'x', redirect_uri: '/' }),
+		);
+		const mismatch = await get(
+			`/parseauth?code=x&state=${otherState}`,
+			loginCookies,
+		);
 		check(
-			'callback, state mismatch: 400 invalid_state',
-			mismatch.status === 400 && mismatch.body.includes('invalid_state'),
+			'callback, state of another login: 400',
+			mismatch.status === 400 && mismatch.body === 'Bad Request',
 			`${mismatch.status}`,
 		);
 		const badCode = await get(
 			`/parseauth?code=not-a-code-cognito-issued&state=${stateValue}`,
-			{ [`${BASE}.state`]: state },
+			loginCookies,
 		);
 		check(
-			'callback, code Cognito rejects: 400 token_exchange_failed (live call)',
-			badCode.status === 400 && badCode.body.includes('token_exchange_failed'),
-			`${badCode.status} ${badCode.error}`,
+			'callback, code Cognito rejects: 400 (live call)',
+			badCode.status === 400 && badCode.body === 'Bad Request',
+			`${badCode.status} ${badCode.body}`,
 		);
 
 		// --- Cognito unreachable (/unreachable/* calls an origin that does not resolve) ---
@@ -308,12 +363,12 @@ async function main() {
 		);
 		const unreachCb = await get(
 			`/unreachable/parseauth?code=x&state=${stateValue}`,
-			{ [`${BASE}.state`]: state },
+			loginCookies,
 		);
 		check(
 			'Cognito unreachable, callback: 503 auth_unavailable',
 			unreachCb.status === 503 && unreachCb.body.includes('auth_unavailable'),
-			`${unreachCb.status} ${unreachCb.error}`,
+			`${unreachCb.status} ${unreachCb.body}`,
 		);
 		const unreachRefresh = await get(
 			'/unreachable/index.html',
@@ -322,7 +377,7 @@ async function main() {
 		check(
 			'Cognito unreachable, refresh: 503 auth_unavailable',
 			unreachRefresh.status === 503,
-			`${unreachRefresh.status} ${unreachRefresh.error}`,
+			`${unreachRefresh.status} ${unreachRefresh.body}`,
 		);
 
 		// --- Optional: a real Cognito token past its exp (5 minute validity) ---------------
@@ -353,10 +408,8 @@ async function main() {
 		await page.waitForURL((url) => url.hostname === outputs.CognitoDomain, {
 			timeout: 15000,
 		});
-		const left = (await context.cookies(SITE)).filter(
-			(c) =>
-				// The state cookie of the next sign-in is expected.
-				c.name.startsWith(BASE) && c.name !== `${BASE}.state`,
+		const left = (await context.cookies(SITE)).filter((c) =>
+			c.name.startsWith(BASE),
 		);
 		check(
 			'logout cleared the token cookies',

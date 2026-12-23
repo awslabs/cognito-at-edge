@@ -129,7 +129,7 @@ class CognitoAtEdgeCffTestStack extends cdk.Stack {
 			comment: 'cognito-at-edge: user pool JWKS, one key per kid',
 		});
 		const seedFn = new nodejs.NodejsFunction(this, 'SeedJwksFn', {
-			entry: path.join(here, 'lambda', 'seed-jwks.mjs'),
+			entry: path.join(here, 'lambda', 'seed-kvs.mjs'),
 			runtime: lambda.Runtime.NODEJS_22_X,
 			timeout: cdk.Duration.seconds(30),
 			// The KVS client and the SigV4a signer are not in the Lambda-provided SDK.
@@ -163,12 +163,16 @@ class CognitoAtEdgeCffTestStack extends cdk.Stack {
 			cognitoOriginId: COGNITO_ORIGIN_ID,
 			jwksOriginId: JWKS_ORIGIN_ID,
 			parseAuthPath: '/parseauth',
-			logoutPath: '/logout',
-			logoutRedirectUri: '/',
+			logoutConfiguration: { logoutUri: '/logout', logoutRedirectUri: '/' },
 			cognitoLogout: true,
+			disableCookieDomain: true,
 			httpOnly: true,
 			sameSite: 'Lax',
 			cookieExpirationDays: 1,
+			cookieSettingsOverrides: {
+				accessToken: { httpOnly: false, sameSite: 'Strict' },
+			},
+			logLevel: 'info',
 		};
 		const authFunction = new cloudfront.Function(this, 'AuthFunction', {
 			comment: 'cognito-at-edge: Cognito auth, viewer request',
@@ -189,7 +193,10 @@ class CognitoAtEdgeCffTestStack extends cdk.Stack {
 						cognitoOriginId: UNREACHABLE_ORIGIN_ID,
 						jwksOriginId: UNREACHABLE_ORIGIN_ID,
 						parseAuthPath: '/unreachable/parseauth',
-						logoutPath: '/unreachable/logout',
+						logoutConfiguration: {
+							logoutUri: '/unreachable/logout',
+							logoutRedirectUri: '/',
+						},
 					}),
 				),
 				keyValueStore,
@@ -300,6 +307,9 @@ class CognitoAtEdgeCffTestStack extends cdk.Stack {
 
 		new cdk.CfnOutput(this, 'DistributionDomain', {
 			value: distribution.distributionDomainName,
+		});
+		new cdk.CfnOutput(this, 'FunctionName', {
+			value: authFunction.functionName,
 		});
 		new cdk.CfnOutput(this, 'DistributionId', {
 			value: distribution.distributionId,

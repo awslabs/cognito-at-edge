@@ -8,6 +8,7 @@
 	"include": [
 		"src/**/*",
 		"integration-tests/**/*",
+		"cloudfront-functions/*.d.ts",
 		"__tests__/**/*",
 		"jest.config.ts",
 		"playwright.config.ts",
