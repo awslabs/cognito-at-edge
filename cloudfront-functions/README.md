@@ -107,6 +107,17 @@ The runtime allows one network call per invocation, and none once the function h
 
 If Cognito cannot be reached (DNS or TLS failure, the fixed 1 second timeout) or answers with a `429` or a server error, the callback and refresh paths return `503` and the cookies stay. A viewer with a valid, unexpired token whose key is in KVS is not affected, because that path makes no call.
 
+### If Cognito rotates its keys
+
+Users stay signed in: the function fetches a key that is not in the store, with one network call per request. To get back to no calls, write the current keys to the store again (step 2 of [Usage](#usage)). Then delete the old keys, which are trusted for as long as they are in the store:
+
+```shell
+aws cloudfront-keyvaluestore delete-key --kvs-arn "$KVS_ARN" --key "jwk.$OLD_KID" \
+  --if-match "$(aws cloudfront-keyvaluestore describe-key-value-store --kvs-arn "$KVS_ARN" --query ETag --output text)"
+```
+
+A change to the store takes up to about 40 seconds to reach every edge location (measured).
+
 ## Differences from the Lambda@Edge version
 
 ### Secrets are in the KeyValueStore
@@ -118,6 +129,7 @@ If Cognito cannot be reached (DNS or TLS failure, the fixed 1 second timeout) or
 - Prefer an app client without a secret. PKCE, which is always on, protects the code exchange.
 - If you need the client secret, deny `cloudfront-keyvaluestore:GetKey` and `ListKeys` on the store to everyone who must not see it. If you cannot, use the Lambda@Edge version.
 - To rotate a secret, update the store. The functions do not need a new build.
+- Cognito can also rotate the client secret by itself, when Secrets Manager manages it (every 7 days by default). Nothing copies the new secret to the store, so turn that off for this app client, or update the store after each rotation.
 
 ### Behavior
 
@@ -129,5 +141,5 @@ If Cognito cannot be reached (DNS or TLS failure, the fixed 1 second timeout) or
 - **An unavailable Cognito is a `503`**, not a redirect to the hosted UI or a `400`.
 - **Very large tokens do not work.** In both versions, browsers drop an ID token cookie over about 4 KB, and the login starts over. Here, Cognito's whole response is also limited to 10 KB, a CloudFront Functions quota; above it, login and refresh get a `503`. Keep the number of groups and custom claims small.
 - **Compute is limited.** CloudFront can answer `503` (`x-cache: FunctionThrottledError`) when a function keeps using too much of its allowed compute time, and recommends staying under 80%. A request with a valid token takes about 50% (median, measured live); a function that has just been deployed or gets little traffic can peak above 90%. `logLevel: 'debug'` adds to it: use it to investigate, not in production. Put an alarm on the `FunctionThrottles` metric.
-- **The JWKS cache does not fill itself.** `aws-jwt-verify` keeps the keys in memory. A CloudFront Function cannot write to KVS, so a fetched key is used for that request only. Write the new keys to the store after Cognito rotates them to get back to zero calls. A token with an unknown `kid`, including a forged one, costs one JWKS fetch per request.
+- **The JWKS cache does not fill itself.** `aws-jwt-verify` keeps the keys in memory and fetches them again when it sees an unknown `kid`. A CloudFront Function cannot write to KVS, so a key it fetches is used for that request only. A token with an unknown `kid`, including a forged one, costs one JWKS fetch per request. See [If Cognito rotates its keys](#if-cognito-rotates-its-keys).
 - **Logs go to CloudWatch Logs in us-east-1**, in `/aws/cloudfront/function/<name>`. `logLevel` has the same values and default, and the entries have pino's shape (`level`, `time`, `msg`), but not the same messages. Debug entries hold names and paths, not the request event. Tokens, codes, PKCE verifiers and cookie values are never logged. The build leaves out the entries below `logLevel`, so changing it takes a new build.
