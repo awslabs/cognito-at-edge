@@ -114,5 +114,19 @@ export default defineConfig([
 			],
 		},
 	},
+	{
+		// cloudfront-js-2.0 publishes a function with this syntax, or part of it,
+		// but every request is then a 503.
+		files: ['cloudfront-functions/viewer-request.js'],
+		rules: {
+			'no-restricted-syntax': [
+				'error',
+				'ForOfStatement',
+				'ChainExpression',
+				'SpreadElement',
+				'CallExpression > AwaitExpression.arguments',
+			],
+		},
+	},
 	eslintConfigPrettier,
 ]);

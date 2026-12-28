@@ -48,6 +48,10 @@ exports.handler = async (request) => authenticator.handle(request);
 
 For an explanation of the interactions between CloudFront, Cognito and Lambda@Edge, we recommend reading this [AWS blog article](https://aws.amazon.com/blogs/networking-and-content-delivery/authorizationedge-how-to-use-lambdaedge-and-json-web-tokens-to-enhance-web-application-security/) which describe the required architecture to authenticate requests in CloudFront with Cognito.
 
+### Using CloudFront Functions instead of Lambda@Edge
+
+If you prefer not to run a Lambda@Edge function, [`cloudfront-functions/`](./cloudfront-functions/) generates CloudFront Functions from the same parameters as the `Authenticator` class, one per handler. They read and write the same cookies, and run the same integration test scenarios. Secrets are kept in a CloudFront KeyValueStore, which people with read-only access to the account can read. See [its README](./cloudfront-functions/README.md) for the setup, that risk and the other differences.
+
 ## Reference - Authenticator Class
 
 ### Authenticator(params)

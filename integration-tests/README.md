@@ -29,6 +29,22 @@ Planned:
 - Cookie settings variations
 - Performance metrics
 
+### CloudFront Functions Target
+
+The same scenarios and spec files also run against the [CloudFront Functions build](../cloudfront-functions/README.md), on their own stacks (`CognitoAtEdgeCffTest-*`). `INTEGRATION_TARGET=cloudfront-functions` selects them, and these scripts set it (see `target.ts`). `network-calls.ts` has the tests that only make sense there: Cognito unreachable, and a key missing from the KeyValueStore.
+
+```bash
+npm run deploy:test:cff
+npm run test:integration:cff:setup
+npm run test:integration:cff -- --project 'csrf-protection-*'
+npm run test:integration:cff:teardown
+npm run destroy:test:cff
+```
+
+- For **client-secret** and **csrf-protection**, a custom resource writes the secret to the function's KeyValueStore. It is not in the template or in the function's code.
+- The tests that show a known bug of the Lambda@Edge library call `knownLambdaEdgeBug()`. They are expected to fail on Lambda@Edge, and must pass on CloudFront Functions.
+- A test environment file holds one target at a time: run the setup again when you switch.
+
 ### Adding a Test Scenario
 
 1. Add an entry to `SCENARIOS` in `scenarios.ts`. The CDK app, the scripts, `playwright.config.ts` and the Lambda@Edge handler all read this list. The stack name must start with `CognitoAtEdgeTest-` (`STACK_NAME_PREFIX` in `cdk/lib/environment.ts`); the type of `stackName` enforces it.

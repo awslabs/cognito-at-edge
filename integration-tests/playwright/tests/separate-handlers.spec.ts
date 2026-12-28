@@ -9,6 +9,7 @@
  * refresh token.
  */
 import { test, expect } from '../fixtures';
+import { knownLambdaEdgeBug } from '../utils/known-bugs';
 import { getAuthCookies } from '../utils/cookie-helpers';
 import {
 	corruptIdToken,
@@ -161,7 +162,7 @@ test.describe('handleRefreshToken', () => {
 		// and don't catch it.
 		// https://github.com/awslabs/cognito-at-edge/issues/164. Remove this
 		// line once that issue is fixed.
-		test.fail();
+		knownLambdaEdgeBug('#164');
 		expect(new URL(response.headers().location).href).toBe(
 			`${infrastructure.distributionUrl}/`,
 		);
@@ -188,7 +189,7 @@ test.describe('handleRefreshToken', () => {
 		// call it (handle() does refresh in that case).
 		// https://github.com/awslabs/cognito-at-edge/issues/112. Remove this
 		// line once that issue is fixed.
-		test.fail();
+		knownLambdaEdgeBug('#112');
 		expect(new URL(response.headers().location).hostname).not.toMatch(
 			/\.amazoncognito\.com$/,
 		);

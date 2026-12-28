@@ -8,6 +8,7 @@
 import { test, expect } from '../fixtures';
 import { CognitoLoginPage } from '../pages/cognito-login-page';
 import { expectSignedIn } from '../utils/auth-flows';
+import { describeNetworkCalls } from './network-calls';
 import { describeSessionTests } from './session-tests';
 
 test.describe('Basic Authentication Flow', () => {
@@ -86,3 +87,4 @@ test.describe('Basic Authentication Flow', () => {
 });
 
 describeSessionTests();
+describeNetworkCalls();

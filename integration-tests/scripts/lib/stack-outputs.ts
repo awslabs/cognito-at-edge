@@ -7,6 +7,7 @@ import {
 	DescribeStacksCommand,
 } from '@aws-sdk/client-cloudformation';
 import { SCENARIOS as TEST_SCENARIOS } from '../../scenarios.ts';
+import { TARGET, targetStackName } from '../../target.ts';
 
 const cfn = new CloudFormationClient({ region: 'us-east-1' });
 
@@ -19,7 +20,7 @@ export interface ScenarioDefinition {
 
 export const SCENARIOS: ScenarioDefinition[] = TEST_SCENARIOS.map((s) => ({
 	name: s.testScenario,
-	stackName: s.stackName,
+	stackName: targetStackName(s.stackName),
 	separateHandlerPaths: Object.keys(s.separateHandlers ?? {}),
 }));
 
@@ -29,6 +30,7 @@ export interface StackOutput {
 	UserPoolId: string;
 	UserPoolClientId: string;
 	UserPoolDomain: string;
+	/** Empty for the CloudFront Functions stacks. */
 	LambdaFunctionName: string;
 	/**
 	 * Functions on the other cache behaviors, by path pattern (see
@@ -66,7 +68,7 @@ export async function getStackOutputs(
 		!userPoolId ||
 		!userPoolClientId ||
 		!userPoolDomain ||
-		!lambdaFunctionName
+		(!lambdaFunctionName && TARGET === 'lambda-edge')
 	) {
 		return undefined;
 	}
@@ -77,7 +79,7 @@ export async function getStackOutputs(
 		UserPoolId: userPoolId,
 		UserPoolClientId: userPoolClientId,
 		UserPoolDomain: userPoolDomain,
-		LambdaFunctionName: lambdaFunctionName,
+		LambdaFunctionName: lambdaFunctionName ?? '',
 		SeparateHandlerFunctions: separateHandlerFunctions
 			? (JSON.parse(separateHandlerFunctions) as Record<string, string>)
 			: {},
